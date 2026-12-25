@@ -53,6 +53,29 @@ export function resolveSarvamTransport({ apiKey = "", proxyUrl = "" } = {}) {
 }
 
 /**
+ * Returns generic, secret-free error messages for upstream HTTP failures.
+ */
+function formatSafeApiError(status) {
+  if (status === 401 || status === 403) {
+    return `Sarvam API error (${status}): Authentication failed. Verify your local BYOK key.`;
+  }
+  if (status === 429) {
+    return "Sarvam API error (429): Rate limit exceeded. Try again shortly.";
+  }
+  if (status >= 500) {
+    return `Sarvam API error (${status}): Service temporarily unavailable.`;
+  }
+  return `Sarvam API error (${status}): Request rejected.`;
+}
+
+function sanitizeErrorMessage(message) {
+  return String(message || "Request failed.")
+    .replace(/\bsk[_-][A-Za-z0-9_-]{6,}\b/gi, "[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{6,}/gi, "Bearer [REDACTED]")
+    .slice(0, 160);
+}
+
+/**
  * Performs a fetch call with an explicit AbortController timeout.
  */
 async function postJsonWithTimeout(url, headers, body, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch) {
@@ -76,8 +99,7 @@ async function postJsonWithTimeout(url, headers, body, timeoutMs = DEFAULT_TIMEO
     }
 
     if (!response.ok) {
-      const apiMsg = json?.error?.message || json?.message || text || `HTTP ${response.status}`;
-      throw new Error(`Sarvam API error (${response.status}): ${String(apiMsg).slice(0, 180)}`);
+      throw new Error(formatSafeApiError(response.status));
     }
 
     return json;
@@ -85,7 +107,7 @@ async function postJsonWithTimeout(url, headers, body, timeoutMs = DEFAULT_TIMEO
     if (err?.name === "AbortError") {
       throw new Error(`Sarvam API request timed out after ${timeoutMs}ms.`);
     }
-    throw err;
+    throw new Error(sanitizeErrorMessage(err?.message));
   } finally {
     clearTimeout(timer);
   }
@@ -229,7 +251,7 @@ export async function planFillWithSarvam(
     return {
       ok: true,
       source: "fallback-local",
-      fallbackReason: err?.message || "Sarvam request failed.",
+      fallbackReason: sanitizeErrorMessage(err?.message || "Sarvam request failed."),
       plan: fallbackPlan
     };
   }
@@ -255,7 +277,7 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
           })
         )
         .then((result) => sendResponse(result))
-        .catch((err) => sendResponse({ ok: false, error: err?.message || "Connection test failed." }));
+        .catch((err) => sendResponse({ ok: false, error: sanitizeErrorMessage(err?.message || "Connection test failed.") }));
       return true;
     }
 
@@ -275,7 +297,7 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
           })
         )
         .then((result) => sendResponse(result))
-        .catch((err) => sendResponse({ ok: false, error: err?.message || "Failed to plan fill." }));
+        .catch((err) => sendResponse({ ok: false, error: sanitizeErrorMessage(err?.message || "Failed to plan fill.") }));
       return true;
     }
 

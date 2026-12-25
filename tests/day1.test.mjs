@@ -245,7 +245,7 @@ test("background.js wires PD_PLAN_FILL and PD_TEST_CONNECTION to Sarvam 105B wit
     ok: false,
     status: 401,
     async text() {
-      return JSON.stringify({ error: { message: "Invalid API key" } });
+      return JSON.stringify({ error: { message: "Invalid key sk_dummy_secret_value_12345" } });
     }
   });
 
@@ -253,13 +253,29 @@ test("background.js wires PD_PLAN_FILL and PD_TEST_CONNECTION to Sarvam 105B wit
     {
       fields: [{ id: "pd_0", tag: "input", type: "text", label: "Name", placeholder: "" }],
       vaultEntries: [{ label: "Name", value: "Surya", enabled: true }],
-      apiKey: "bad-key"
+      apiKey: "sk_dummy_secret_value_12345"
     },
     failingFetch
   );
   assert.equal(fallbackResult.source, "fallback-local");
   assert.match(fallbackResult.fallbackReason, /401/);
+  assert.doesNotMatch(fallbackResult.fallbackReason, /sk_dummy_secret_value_12345/);
   assert.equal(fallbackResult.plan.filled[0].value, "Surya");
+
+  await assert.rejects(
+    () => testSarvamConnection({ apiKey: "sk_dummy_secret_value_12345" }, failingFetch),
+    (err) => !String(err?.message || "").includes("sk_dummy_secret_value_12345")
+  );
+});
+
+test("API key isolation: content.js never accesses storage/keys and popup masks key input", () => {
+  const contentSource = fs.readFileSync(path.join(extDir, "content.js"), "utf8");
+  assert.doesNotMatch(contentSource, /chrome\.storage/);
+  assert.doesNotMatch(contentSource, /sarvamApiKey/);
+  assert.doesNotMatch(contentSource, /api-subscription-key/);
+
+  const popupHtml = fs.readFileSync(path.join(extDir, "popup.html"), "utf8");
+  assert.match(popupHtml, /id="apiKeyInput"[\s\S]*type="password"/);
 });
 
 test("content.js resolves labels, filters sensitive fields, and previews/applies/undoes with editorial colors", () => {
