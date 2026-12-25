@@ -291,7 +291,7 @@
       const el = fieldRegistry.get(item.id);
       if (el) {
         markVisualState(el, {
-          outline: "2px solid #f59e0b",
+          outline: "2px solid #E09F1F",
           status: "preview",
           title: `PaniDone preview: ${String(item.value ?? "")}`
         });
@@ -315,9 +315,9 @@
         const ok = setNativeValue(el, String(item.value));
         if (ok) {
           markVisualState(el, {
-            outline: "2px solid #10b981",
+            outline: "2px solid #2A7B6F",
             status: "applied",
-            title: "PaniDone applied (use Undo Fill in popup to revert)"
+            title: "PaniDone applied (use Undo in popup to revert)"
           });
           applied += 1;
         }
@@ -337,7 +337,7 @@
         const planned = planById.get(id);
         if (planned) {
           markVisualState(el, {
-            outline: "2px solid #f59e0b",
+            outline: "2px solid #E09F1F",
             status: "preview",
             title: `PaniDone preview: ${String(planned.value ?? "")}`
           });

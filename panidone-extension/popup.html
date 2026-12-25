@@ -7,143 +7,246 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <div class="app">
-      <header class="header">
+    <div class="shell">
+      <header class="topbar">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true"></div>
+          <span class="brand-mark" aria-hidden="true"></span>
           <div>
             <h1>PaniDone</h1>
-            <p class="tagline">Sarvam Hackathon · Resolution 05</p>
+            <p class="eyebrow">Resolution 05 · Preview-First Autofill</p>
           </div>
         </div>
-        <span id="vaultBadge" class="status-pill status-pending">Vault empty</span>
+        <span id="vaultSummaryPill" class="pill pill-muted">0 vault fields</span>
       </header>
 
-      <main class="main">
-        <section class="card" aria-labelledby="vaultHeading">
-          <div class="section-head">
+      <nav class="tabs" role="tablist" aria-label="PaniDone views">
+        <button
+          id="tabFill"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="fillView"
+          class="tab active"
+        >
+          Scan &amp; Fill
+        </button>
+        <button
+          id="tabSettings"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="settingsView"
+          class="tab"
+        >
+          Settings &amp; Vault
+        </button>
+      </nav>
+
+      <main id="fillView" class="view" role="tabpanel" aria-labelledby="tabFill">
+        <section id="onboardingCard" class="card onboarding-card hidden" aria-labelledby="onboardingHeading">
+          <div class="card-head">
             <div>
-              <h2 id="vaultHeading">My Profile Vault</h2>
-              <p class="subtitle">Save your basic details once so PaniDone never asks twice</p>
+              <h2 id="onboardingHeading">Quick Profile Setup</h2>
+              <p class="muted">Optional non-ID details so PaniDone never asks twice.</p>
             </div>
-            <button id="loadExampleBtn" type="button" class="btn-link">Reset Example</button>
+            <button id="ignoreOnboardingBtn" type="button" class="btn btn-ghost btn-sm">
+              Ignore
+            </button>
           </div>
 
-          <div class="guardrail-badge" role="note">
-            Do not enter passwords, OTPs, bank PINs, or Aadhaar/govt ID numbers.
+          <p class="guardrail">
+            Non-ID info only. Never enter Aadhaar/govt IDs, passwords, OTPs, or card CVVs.
+          </p>
+
+          <div class="grid-2">
+            <label class="field-wrap">
+              <span>Name</span>
+              <input id="obName" type="text" placeholder="Surya K." />
+            </label>
+            <label class="field-wrap">
+              <span>Email</span>
+              <input id="obEmail" type="email" placeholder="surya@example.com" />
+            </label>
+            <label class="field-wrap">
+              <span>Role</span>
+              <input id="obRole" type="text" placeholder="B.Tech CSE Student" />
+            </label>
+            <label class="field-wrap">
+              <span>Links</span>
+              <input id="obLinks" type="url" placeholder="https://github.com/..." />
+            </label>
           </div>
 
-          <label class="sr-only" for="vaultInput">My Profile Vault details</label>
-          <textarea
-            id="vaultInput"
-            rows="5"
-            spellcheck="true"
-            placeholder="Paste or type your non-ID background details here..."
-          ></textarea>
+          <label class="field-wrap">
+            <span>Short Bio</span>
+            <textarea id="obBio" rows="2" placeholder="Polite, concise background note..."></textarea>
+          </label>
 
-          <div class="row-actions">
-            <button id="saveVaultBtn" type="button" class="btn btn-primary">Save Vault</button>
-            <button id="clearVaultBtn" type="button" class="btn btn-ghost">Clear Vault</button>
+          <div class="actions-row">
+            <button id="saveOnboardingBtn" type="button" class="btn btn-primary">
+              Save to Vault
+            </button>
           </div>
-          <p id="vaultStatus" class="feedback" role="status" aria-live="polite"></p>
+          <p id="onboardingStatus" class="status-line" role="status" aria-live="polite"></p>
         </section>
 
         <section class="card" aria-labelledby="scanHeading">
-          <div class="section-head">
+          <div class="card-head">
             <div>
-              <h2 id="scanHeading">Scan, Gap-Fill &amp; Preview</h2>
-              <p class="subtitle">Highlights Amber before fill, Green on Approve &amp; Fill (never auto-submits)</p>
+              <h2 id="scanHeading">Active Page Scanner</h2>
+              <p class="muted">Highlights proposed edits before writing. Never auto-submits.</p>
             </div>
-            <span id="fieldCountBadge" class="count-chip">0 fields</span>
+            <span id="fieldCountPill" class="pill pill-muted">0 fields</span>
           </div>
 
-          <div class="row-actions">
-            <button id="scanPageBtn" type="button" class="btn btn-accent">Scan Page</button>
+          <div class="actions-row">
+            <button id="scanPageBtn" type="button" class="btn btn-primary">Scan Page</button>
             <button id="clearHighlightsBtn" type="button" class="btn btn-ghost">Clear</button>
           </div>
 
-          <label class="input-label" for="gapInput">Gap-Fill Note / Transcript (optional)</label>
-          <textarea
-            id="gapInput"
-            rows="2"
-            placeholder="e.g. Reason for Leave: Attending Sarvam hackathon; City: Hyderabad"
-          ></textarea>
+          <label class="field-wrap">
+            <span>Gap-Fill Note (optional)</span>
+            <textarea
+              id="gapInput"
+              rows="2"
+              placeholder="e.g. Reason: Attending Sarvam hackathon; City: Hyderabad"
+            ></textarea>
+          </label>
 
-          <div class="row-actions">
+          <div class="actions-row">
             <button id="previewBtn" type="button" class="btn btn-secondary" disabled>
-              Preview Matches
+              Preview Plan
             </button>
             <button
-              id="voiceGapBtn"
+              id="voiceToggleBtn"
               type="button"
               class="btn btn-disabled btn-sm"
               disabled
-              title="Voice gap-fill via Sarvam saaras (STT) and bulbul (TTS) is planned for Day 3"
+              aria-disabled="true"
+              title="Bulbul / Saaras voice endpoints are not wired yet"
             >
-              Mic (Day 3)
+              Voice: Bulbul / Saaras (Unwired)
             </button>
           </div>
 
-          <p id="scanStatus" class="feedback" role="status" aria-live="polite"></p>
+          <div class="status-bar">
+            <p id="scanStatus" class="status-line" role="status" aria-live="polite"></p>
+            <span id="planSourcePill" class="pill pill-muted hidden">Local</span>
+          </div>
 
-          <div id="missingSummary" class="missing-summary hidden" aria-live="polite">
-            <div class="missing-head">
-              <strong>Missing fields</strong>
-              <span id="missingCountBadge" class="count-chip">0 left</span>
-            </div>
-            <p id="missingText" class="missing-text"></p>
+          <div id="missingWrap" class="missing-box hidden" aria-live="polite">
+            <div class="missing-title">Missing fields</div>
+            <div id="missingPills" class="pill-list"></div>
           </div>
 
           <ul id="fieldList" class="field-list" aria-label="Scanned and proposed form fields">
-            <li class="empty-state">Open any webpage form and click <strong>Scan Page</strong>.</li>
+            <li class="empty-note">Open any form, text field, or textarea and click <strong>Scan Page</strong>.</li>
           </ul>
 
-          <div class="row-actions">
-            <button id="approveFillBtn" type="button" class="btn btn-primary" disabled>
+          <div class="actions-row">
+            <button id="approveFillBtn" type="button" class="btn btn-approve" disabled>
               Approve &amp; Fill
             </button>
             <button id="undoFillBtn" type="button" class="btn btn-ghost btn-sm" disabled>
-              Undo Fill
+              Undo
             </button>
           </div>
         </section>
+      </main>
 
-        <details class="card settings-card">
-          <summary class="settings-summary">
-            <span>Settings · BYOK &amp; Proxy Config</span>
-            <span id="keyBadge" class="status-pill status-muted">Not set</span>
-          </summary>
+      <section id="settingsView" class="view hidden" role="tabpanel" aria-labelledby="tabSettings">
+        <section class="card" aria-labelledby="vaultHeading">
+          <div class="card-head">
+            <div>
+              <h2 id="vaultHeading">Profile Vault</h2>
+              <p class="muted">Toggle fields on/off or edit locally in <code>chrome.storage.local</code>.</p>
+            </div>
+            <div class="head-actions">
+              <button id="reopenOnboardingBtn" type="button" class="btn-link">Quick Setup</button>
+              <button
+                id="addVaultFieldBtn"
+                type="button"
+                class="btn btn-secondary btn-icon"
+                aria-label="Add vault field"
+                title="Add vault field"
+              >
+                +
+              </button>
+            </div>
+          </div>
 
-          <p class="subtitle settings-note">
-            Stored strictly in <code>chrome.storage.local</code> on your device. Never committed to Git.
+          <p class="guardrail">
+            Aadhaar/govt IDs, passwords, OTPs, and card CVVs are blocked automatically.
           </p>
 
-          <label class="input-label" for="apiKeyInput">Sarvam API Key (BYOK)</label>
-          <div class="key-row">
+          <form id="addVaultForm" class="add-vault-form hidden">
+            <div class="grid-2">
+              <label class="field-wrap">
+                <span>Field Label</span>
+                <input id="newFieldLabel" type="text" placeholder="e.g. City, Phone, College" required />
+              </label>
+              <label class="field-wrap">
+                <span>Value</span>
+                <input id="newFieldValue" type="text" placeholder="e.g. Hyderabad" required />
+              </label>
+            </div>
+            <div class="actions-row">
+              <button type="submit" class="btn btn-primary btn-sm">Add Field</button>
+              <button id="cancelAddFieldBtn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+            </div>
+          </form>
+
+          <ul id="vaultList" class="vault-list" aria-label="Saved vault entries">
+            <li class="empty-note">No saved fields yet. Click <strong>+</strong> to add one.</li>
+          </ul>
+
+          <div class="actions-row">
+            <button id="wipeDataBtn" type="button" class="btn btn-danger-outline">
+              Wipe Local Data
+            </button>
+          </div>
+          <p id="vaultStatus" class="status-line" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card" aria-labelledby="apiHeading">
+          <div class="card-head">
+            <div>
+              <h2 id="apiHeading">Sarvam API Config (BYOK / Proxy)</h2>
+              <p class="muted">Stored strictly in <code>chrome.storage.local</code>. Never committed to Git.</p>
+            </div>
+            <span id="apiStatusPill" class="pill pill-muted">Local mode</span>
+          </div>
+
+          <label class="field-wrap">
+            <span>Sarvam API Key (BYOK)</span>
+            <div class="inline-row">
+              <input
+                id="apiKeyInput"
+                type="password"
+                autocomplete="off"
+                placeholder="Paste Sarvam subscription key"
+              />
+              <button id="toggleKeyBtn" type="button" class="btn btn-ghost btn-sm">Show</button>
+            </div>
+          </label>
+
+          <label class="field-wrap">
+            <span>Optional Proxy URL</span>
             <input
-              id="apiKeyInput"
-              type="password"
+              id="proxyUrlInput"
+              type="url"
               autocomplete="off"
-              placeholder="Paste Sarvam API key (for Day 2-3 live calls)"
+              placeholder="https://your-proxy.example.com/v1/chat/completions"
             />
-            <button id="toggleKeyBtn" type="button" class="btn btn-ghost btn-sm">Show</button>
-          </div>
+          </label>
 
-          <label class="input-label" for="proxyUrlInput">Optional Proxy Endpoint (BYOK-free mode)</label>
-          <input
-            id="proxyUrlInput"
-            type="text"
-            autocomplete="off"
-            placeholder="https://your-proxy.example.com/api/panidone"
-          />
-
-          <div class="row-actions">
-            <button id="saveKeyBtn" type="button" class="btn btn-secondary">Save Settings</button>
-            <button id="clearKeyBtn" type="button" class="btn btn-ghost">Clear</button>
+          <div class="actions-row">
+            <button id="saveApiBtn" type="button" class="btn btn-secondary">Save Config</button>
+            <button id="testApiBtn" type="button" class="btn btn-primary">Test Connection</button>
           </div>
-          <p id="keyStatus" class="feedback" role="status" aria-live="polite"></p>
-        </details>
-      </main>
+          <p id="apiStatus" class="status-line" role="status" aria-live="polite"></p>
+        </section>
+      </section>
     </div>
 
     <script src="popup.js" type="module"></script>

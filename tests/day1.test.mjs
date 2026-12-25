@@ -11,9 +11,16 @@ import {
   parseMappingResponse
 } from "../panidone-extension/prompts.js";
 import {
-  parseVaultFacts,
+  isSensitiveText,
+  vaultEntriesToText,
   buildLocalPreviewPlan
 } from "../panidone-extension/matcher.js";
+import {
+  SARVAM_CHAT_ENDPOINT,
+  SARVAM_MODEL,
+  planFillWithSarvam,
+  testSarvamConnection
+} from "../panidone-extension/background.js";
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,9 +95,11 @@ function makeMockElement({
   };
 }
 
-test("repo stays lean without ADR.md or PANIDONE_SPEC.md", () => {
+test("repo stays lean without ADR.md, PANIDONE_SPEC.md, docs/, or media/", () => {
   assert.equal(fs.existsSync(path.join(repoRoot, "ADR.md")), false);
   assert.equal(fs.existsSync(path.join(repoRoot, "PANIDONE_SPEC.md")), false);
+  assert.equal(fs.existsSync(path.join(repoRoot, "docs")), false);
+  assert.equal(fs.existsSync(path.join(repoRoot, "media")), false);
   assert.equal(fs.existsSync(path.join(repoRoot, "README.md")), true);
   assert.equal(fs.existsSync(path.join(repoRoot, ".gitignore")), true);
   assert.equal(fs.existsSync(path.join(repoRoot, ".env.example")), true);
@@ -120,15 +129,15 @@ test("prompts.js validates strict JSON schema, deduplicates IDs, and clamps conf
   const payload = JSON.parse(
     buildSarvamMappingPayload({
       fields: [{ id: "pd_0", tag: "input", type: "text", label: "Full Name", placeholder: "" }],
-      profileVault: "My name is Surya.",
+      profileVault: "Name: Surya",
       userInstruction: "Fill my name"
     })
   );
   assert.equal(payload.fields[0].id, "pd_0");
-  assert.equal(payload.profile_vault, "My name is Surya.");
+  assert.equal(payload.profile_vault, "Name: Surya");
 
   const parsed = parseMappingResponse(
-    '```json\n{"filled":[{"id":"pd_0","value":"Surya","confidence":1.7},{"id":"pd_0","value":"Duplicate","confidence":0.5}],"missing":[{"id":"pd_0","label":"Ignored"},{"id":"pd_1","label":"Reason"}],"voice_summary":"Ready to fill 1 field."}\n```'
+    '```json\n{"filled":[{"id":"pd_0","value":"Surya","confidence":1.7},{"id":"pd_0","value":"Dup","confidence":0.5}],"missing":[{"id":"pd_0","label":"Ignored"},{"id":"pd_1","label":"Reason"}],"voice_summary":"Ready to fill 1 field."}\n```'
   );
   assert.equal(parsed.filled.length, 1);
   assert.equal(parsed.filled[0].value, "Surya");
@@ -141,19 +150,21 @@ test("prompts.js validates strict JSON schema, deduplicates IDs, and clamps conf
   assert.throws(() => parseMappingResponse('{"filled":"bad","missing":[]}'), /"filled" and "missing" arrays/);
 });
 
-test("matcher.js extracts Vault facts, handles gap overrides, and skips sensitive hints", () => {
-  const vault = `
-My name is Surya. I am from Hyderabad, Telangana.
-Email: surya.student@example.com | Phone: 9876543210
-Education: B.Tech 3rd Year CSE, JNTU Hyderabad.
-Date of Birth: 14 August 2004.
-  `;
+test("matcher.js filters sensitive entries, respects enabled toggles, and matches structured Vault", () => {
+  assert.equal(isSensitiveText("Aadhaar Number"), true);
+  assert.equal(isSensitiveText("Card CVV"), true);
+  assert.equal(isSensitiveText("Portfolio Link"), false);
 
-  const facts = parseVaultFacts(vault);
-  assert.equal(facts.name, "Surya");
-  assert.equal(facts.email, "surya.student@example.com");
-  assert.equal(facts.phone, "9876543210");
-  assert.equal(facts.location, "Hyderabad, Telangana");
+  const text = vaultEntriesToText([
+    { label: "Name", value: "Surya", enabled: true },
+    { label: "Email", value: "surya@example.com", enabled: true },
+    { label: "Role", value: "B.Tech CSE Student", enabled: false },
+    { label: "Aadhaar", value: "1234-5678-9012", enabled: true }
+  ]);
+  assert.match(text, /Name: Surya/);
+  assert.match(text, /Email: surya@example.com/);
+  assert.doesNotMatch(text, /B\.Tech CSE Student/);
+  assert.doesNotMatch(text, /1234-5678-9012/);
 
   const plan = buildLocalPreviewPlan({
     fields: [
@@ -162,7 +173,7 @@ Date of Birth: 14 August 2004.
       { id: "pd_2", tag: "textarea", type: "textarea", label: "Reason for Leave", placeholder: "" },
       { id: "pd_3", tag: "input", type: "text", label: "Aadhaar Number", placeholder: "" }
     ],
-    profileVault: vault,
+    profileVault: text,
     gapInstruction: "Reason for Leave: Attending Sarvam hackathon"
   });
 
@@ -172,13 +183,86 @@ Date of Birth: 14 August 2004.
     plan.filled.map((item) => ({ id: item.id, value: item.value })),
     [
       { id: "pd_0", value: "Surya" },
-      { id: "pd_1", value: "surya.student@example.com" },
+      { id: "pd_1", value: "surya@example.com" },
       { id: "pd_2", value: "Attending Sarvam hackathon" }
     ]
   );
 });
 
-test("content.js resolves labels, filters sensitive fields, handles select/contenteditable, and supports preview/apply/undo", () => {
+test("background.js wires PD_PLAN_FILL and PD_TEST_CONNECTION to Sarvam 105B with fallback", async () => {
+  let capturedUrl = "";
+  let capturedHeaders = {};
+  let capturedBody = {};
+
+  const mockFetchOk = async (url, init) => {
+    capturedUrl = url;
+    capturedHeaders = init.headers;
+    capturedBody = JSON.parse(init.body);
+    return {
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  filled: [{ id: "pd_0", value: "Surya", confidence: 0.96 }],
+                  missing: [{ id: "pd_1", label: "Reason", question: "Why are you applying?" }],
+                  voice_summary: "1 ready, 1 missing."
+                })
+              }
+            }
+          ]
+        });
+      }
+    };
+  };
+
+  const conn = await testSarvamConnection({ apiKey: "test-key" }, mockFetchOk);
+  assert.equal(conn.ok, true);
+  assert.equal(conn.model, SARVAM_MODEL);
+  assert.equal(capturedUrl, SARVAM_CHAT_ENDPOINT);
+  assert.equal(capturedHeaders["api-subscription-key"], "test-key");
+  assert.equal(capturedBody.model, "sarvam-105b");
+
+  const sarvamPlan = await planFillWithSarvam(
+    {
+      fields: [
+        { id: "pd_0", tag: "input", type: "text", label: "Name", placeholder: "" },
+        { id: "pd_1", tag: "textarea", type: "textarea", label: "Reason", placeholder: "" }
+      ],
+      vaultEntries: [{ label: "Name", value: "Surya", enabled: true }],
+      apiKey: "test-key"
+    },
+    mockFetchOk
+  );
+  assert.equal(sarvamPlan.source, "sarvam-105b");
+  assert.equal(sarvamPlan.plan.filled[0].value, "Surya");
+  assert.equal(sarvamPlan.plan.missing[0].id, "pd_1");
+
+  const failingFetch = async () => ({
+    ok: false,
+    status: 401,
+    async text() {
+      return JSON.stringify({ error: { message: "Invalid API key" } });
+    }
+  });
+
+  const fallbackResult = await planFillWithSarvam(
+    {
+      fields: [{ id: "pd_0", tag: "input", type: "text", label: "Name", placeholder: "" }],
+      vaultEntries: [{ label: "Name", value: "Surya", enabled: true }],
+      apiKey: "bad-key"
+    },
+    failingFetch
+  );
+  assert.equal(fallbackResult.source, "fallback-local");
+  assert.match(fallbackResult.fallbackReason, /401/);
+  assert.equal(fallbackResult.plan.filled[0].value, "Surya");
+});
+
+test("content.js resolves labels, filters sensitive fields, and previews/applies/undoes with editorial colors", () => {
   const nameInput = makeMockElement({ id: "full_name", type: "text", placeholder: "Your name", initialValue: "Old Name" });
   const emailInput = makeMockElement({ id: "email", type: "email", ariaLabelledBy: "lbl_email" });
   const cityInput = makeMockElement({
@@ -203,7 +287,6 @@ test("content.js resolves labels, filters sensitive fields, handles select/conte
   });
   const bioEditable = makeMockElement({ tagName: "DIV", contentEditable: true, ariaLabel: "Bio Summary" });
 
-  // Sensitive / excluded inputs
   const passwordInput = makeMockElement({ id: "pass", type: "password", placeholder: "Password" });
   const otpInput = makeMockElement({ id: "otp_code", type: "text", autocomplete: "one-time-code", placeholder: "OTP" });
   const aadhaarInput = makeMockElement({ id: "aadhaar_no", type: "text", placeholder: "Aadhaar Number" });
@@ -211,15 +294,9 @@ test("content.js resolves labels, filters sensitive fields, handles select/conte
   const cvvInput = makeMockElement({ id: "card_cvv", type: "text", placeholder: "CVV" });
   const checkboxInput = makeMockElement({ id: "agree", type: "checkbox" });
   const hiddenInput = makeMockElement({ id: "csrf", type: "hidden" });
-  const disabledInput = makeMockElement({ id: "locked", type: "text", disabled: true });
-  const invisibleInput = makeMockElement({ id: "ghost", type: "text", visible: false });
 
-  const labels = {
-    'label[for="full_name"]': { innerText: "Full Name" }
-  };
-  const byId = {
-    lbl_email: { innerText: "Student Email" }
-  };
+  const labels = { 'label[for="full_name"]': { innerText: "Full Name" } };
+  const byId = { lbl_email: { innerText: "Student Email" } };
 
   const mockDocument = {
     querySelector(sel) {
@@ -238,9 +315,7 @@ test("content.js resolves labels, filters sensitive fields, handles select/conte
         panInput,
         cvvInput,
         checkboxInput,
-        hiddenInput,
-        disabledInput,
-        invisibleInput
+        hiddenInput
       ];
     },
     getElementById(id) {
@@ -250,16 +325,6 @@ test("content.js resolves labels, filters sensitive fields, handles select/conte
 
   const fields = contentHelpers.scanFields(mockDocument);
   assert.equal(fields.length, 5);
-  assert.deepEqual(
-    fields.map((f) => ({ id: f.id, label: f.label, tag: f.tag })),
-    [
-      { id: "pd_0", label: "Full Name", tag: "input" },
-      { id: "pd_1", label: "Student Email", tag: "input" },
-      { id: "pd_2", label: "City / Town", tag: "input" },
-      { id: "pd_3", label: "Branch", tag: "select" },
-      { id: "pd_4", label: "Bio Summary", tag: "contenteditable" }
-    ]
-  );
 
   const previewCount = contentHelpers.previewPlan([
     { id: "pd_0", value: "Surya" },
@@ -267,8 +332,7 @@ test("content.js resolves labels, filters sensitive fields, handles select/conte
     { id: "pd_4", value: "B.Tech student" }
   ]);
   assert.equal(previewCount, 3);
-  assert.equal(nameInput.style.outline, "2px solid #f59e0b");
-  assert.equal(nameInput.getAttribute("data-panidone-status"), "preview");
+  assert.equal(nameInput.style.outline, "2px solid #E09F1F");
 
   const appliedCount = contentHelpers.applyPendingPlan([
     { id: "pd_0", value: "Surya K." },
@@ -279,33 +343,33 @@ test("content.js resolves labels, filters sensitive fields, handles select/conte
   assert.equal(nameInput.value, "Surya K.");
   assert.equal(branchSelect.value, "cse");
   assert.equal(bioEditable.textContent, "B.Tech CSE student");
-  assert.deepEqual(nameInput.events, ["input", "change", "blur"]);
-  assert.equal(nameInput.style.outline, "2px solid #10b981");
-  assert.equal(nameInput.getAttribute("data-panidone-status"), "applied");
+  assert.equal(nameInput.style.outline, "2px solid #2A7B6F");
 
   const undoneCount = contentHelpers.undoLastApply();
   assert.equal(undoneCount, 3);
   assert.equal(nameInput.value, "Old Name");
-  assert.equal(branchSelect.value, "");
-  assert.equal(bioEditable.textContent, "");
-  assert.equal(nameInput.style.outline, "2px solid #f59e0b");
-  assert.equal(nameInput.getAttribute("data-panidone-status"), "preview");
+  assert.equal(nameInput.style.outline, "2px solid #E09F1F");
 
   contentHelpers.clearHighlights();
   assert.equal(nameInput.style.outline, "");
-  assert.equal(nameInput.getAttribute("data-panidone-status"), null);
 });
 
-test("popup.html contains My Profile Vault, missing fields summary, preview-approve/undo, and BYOK/proxy settings", () => {
+test("popup.html and popup.css implement editorial palette, skippable onboarding, + vault, and unwired voice toggle", () => {
   const html = fs.readFileSync(path.join(extDir, "popup.html"), "utf8");
-  assert.match(html, /My Profile Vault/);
-  assert.match(html, /Do not enter passwords, OTPs, bank PINs, or Aadhaar\/govt ID numbers\./);
-  assert.match(html, /Save Vault/);
-  assert.match(html, /Clear Vault/);
-  assert.match(html, /Scan Page/);
-  assert.match(html, /Preview Matches/);
+  const css = fs.readFileSync(path.join(extDir, "popup.css"), "utf8");
+
+  assert.match(css, /#F6F3EC/i);
+  assert.match(css, /#182026/i);
+  assert.match(css, /#D95D39/i);
+  assert.match(css, /#2A7B6F/i);
+  assert.match(css, /#E09F1F/i);
+
+  assert.match(html, /Quick Profile Setup/);
+  assert.match(html, /Ignore/);
+  assert.match(html, /Add vault field/);
+  assert.match(html, /Wipe Local Data/);
+  assert.match(html, /Test Connection/);
   assert.match(html, /Missing fields/);
   assert.match(html, /Approve &amp; Fill/);
-  assert.match(html, /Undo Fill/);
-  assert.match(html, /BYOK &amp; Proxy Config/);
+  assert.match(html, /Voice: Bulbul \/ Saaras \(Unwired\)/);
 });

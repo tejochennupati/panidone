@@ -1,18 +1,18 @@
 # PaniDone
 
 > **Sarvam AI Year-End Hackathon (Dec 25–30)** · **Track: Resolution 05 — Stop Procrastinating**  
-> Manifest V3 Browser Extension (Chrome, Edge, Brave, Opera, Arc)
+> Manifest V3 Browser Extension (Chrome, Edge, Brave, Arc)
 
-**PaniDone** eliminates the initiation friction of everyday web forms, text fields, and text areas. Instead of switching to a separate chatbot, you scan the active tab's forms, text fields, and text areas, pre-fill known non-ID details from your local **My Profile Vault**, add quick gap-fill notes, inspect **Amber (`#f59e0b`)** highlights, and click **Approve & Fill** to apply values cleanly—without ever auto-submitting.
+**PaniDone** eliminates the friction of everyday web forms, text fields, and text areas. Scan the active tab, pre-fill known non-ID details from your local **Profile Vault** (or skip onboarding anytime with **Ignore**), preview proposed highlights in **Amber (`#E09F1F`)**, and click **Approve & Fill** (turning highlights **Sage `#2A7B6F`**)—never auto-submitting forms.
 
 ---
 
 ## How It Works
 
-1. **My Profile Vault (One-Time Local Onboarding):** Save your basic non-ID background details once in `chrome.storage.local` using the editable example block, with instant **Save Vault**, **Reset Example**, and **Clear Vault** controls.
-2. **Scan Page (`content.js`):** Scans visible, editable forms, text fields, and text areas (`input`, `textarea`, `select`, and `contenteditable`) on the active tab while resolving readable labels (`label[for]`, wrapping `<label>`, `aria-labelledby`, `aria-label`, nearby sibling tags, `placeholder`, `name`, `id`).
-3. **Preview & Missing Fields Summary (`matcher.js` + `popup.js`):** Matches Vault facts and optional gap-fill notes, displays a live **Missing fields** summary in the popup, allows inline editing of proposed values, and highlights targets on the page in **Amber (`#f59e0b`)**.
-4. **Approve & Fill + Undo Fill:** Writes reviewed values via React/Vue/SPA-safe native property setters (`input`, `change`, and `blur` events), turns highlights **Green (`#10b981`)**, and lets you revert applied values with **Undo Fill** before you manually click **Submit**.
+1. **Skippable Profile Onboarding & Vault (`chrome.storage.local`):** Enter optional non-ID fields (`Name`, `Email`, `Role`, `Links`, `Bio`) or click **Ignore** immediately. Manage, toggle on/off, add (`+`), or wipe entries anytime in **Settings & Vault**.
+2. **Scan Page (`content.js`):** Detects visible, editable forms, text fields, and text areas (`input`, `textarea`, `select`, `contenteditable`) while excluding auth, password, OTP, CVV, and government ID inputs.
+3. **Preview Plan (`background.js` + `prompts.js` + `matcher.js`):** Calls **Sarvam `sarvam-105b`** (when BYOK/proxy is configured) with strict JSON validation and automatic local fallback, renders a **Missing fields** pill list, and highlights proposed edits in **#E09F1F**.
+4. **Approve & Fill + Undo:** Writes reviewed values via framework-safe native setters (`input`, `change`, `blur`), highlights applied fields in **#2A7B6F**, and supports **Undo** before you manually click **Submit**.
 
 ---
 
@@ -24,46 +24,34 @@
    cd panidone
    ```
 2. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
-3. Enable **Developer mode** in the top-right corner.
-4. Click **Load unpacked** and select the `panidone-extension/` folder.
-5. Pin **PaniDone** to your toolbar, customize **My Profile Vault**, and test on any standard webpage with forms, text fields, or text areas.
+3. Enable **Developer mode** and click **Load unpacked** → select `panidone-extension/`.
+4. Open **PaniDone**, optionally add your Sarvam key under **Settings & Vault → Test Connection**, and test on any webpage form, text field, or textarea.
 
 ---
 
 ## Privacy & Security Guardrails
 
-- **Zero Secrets in Git:** `.gitignore` blocks `.env`, `.env.*` (except `.env.example`), `*.zip`, `*.crx`, `*.pem`, `node_modules/`, and local build artifacts.
-- **No Aadhaar / Govt IDs, Passwords, or OTPs:** Never enter government IDs, passwords, PINs, or OTPs into **My Profile Vault**. `content.js` and `matcher.js` also skip `password`, `hidden`, `file`, `checkbox`, `radio`, `one-time-code`, `cc-*`, OTP, PIN, CVV, PAN, and Aadhaar fields automatically.
-- **No Silent Auto-Submit:** PaniDone stops at **Approve & Fill** so you always verify the page and submit manually.
-- **Local BYOK / Proxy Pattern:** Sarvam API keys and optional proxy endpoint URLs are stored strictly in `chrome.storage.local` on your device.
+- **Zero Secrets in Git:** `.gitignore` blocks `.env`, `.env.*` (except `.env.example`), `*.zip`, `*.crx`, `*.pem`, `node_modules/`, and build artifacts.
+- **Sensitive Field Exclusion:** Aadhaar/government IDs, passwords, OTPs, PINs, and card CVVs are blocked from Vault storage and skipped by the DOM scanner.
+- **Human-in-the-Loop Only:** Never silently submits forms; requires explicit **Approve & Fill**.
+- **Local Storage Only:** Vault entries, BYOK key, and optional proxy URL live strictly in `chrome.storage.local`.
 
 ---
 
 ## Sarvam AI Stack (Honest Integration Status)
 
-> Only Sarvam products actually called in repository code should be claimed as live in hackathon updates and submission forms.
+> Only claim Sarvam products backed by live code in this repository.
 
-| Component / Model | Role in PaniDone | Current Status |
+| Product / Component | Role in PaniDone | Status in Code |
 | :--- | :--- | :--- |
-| **MV3 Extension Core** | Vault UI, DOM scanner, local matcher, Amber preview, Green **Approve & Fill**, **Undo Fill**, BYOK/proxy settings | **Wired & Tested (Day 1)** |
-| **`sarvam-105b`** | Strict JSON field-to-Vault mapping & follow-up questions (`prompts.js` schema & parser ready) | **Planned (Day 2)** |
-| **`saaras`** | Speech-to-Text for Telugu, Tenglish, and English gap-fill answers | **Planned (Day 3)** |
-| **`bulbul`** | Text-to-Speech short voice prompts and confirmations (`voice_summary` contract ready) | **Planned (Day 3)** |
-
----
-
-## Repository Layout
-
-- `panidone-extension/` — Manifest V3 extension (`manifest.json`, `popup.html`, `popup.css`, `popup.js`, `content.js`, `matcher.js`, `background.js`, `prompts.js`, `icons/`)
-- `tests/` — Automated Node.js unit tests (`day1.test.mjs`)
-- `.env.example` — Placeholder-only BYOK/proxy template (`SARVAM_API_KEY=your_key_here`)
-- `.gitignore` — Excludes `.env*`, packages, dependencies, and OS junk
+| **MV3 Core + Vault + Preview/Undo** | Onboarding/Ignore, `+` Vault toggles, DOM scanner, `#E09F1F`/`#2A7B6F` highlights | **Live & Tested** |
+| **`sarvam-105b`** | `PD_PLAN_FILL` & `PD_TEST_CONNECTION` via `/v1/chat/completions` (`api-subscription-key`, timeout, strict JSON, local fallback) | **Wired (BYOK / Proxy)** |
+| **`saaras`** | Speech-to-Text voice gap-filling | **Disabled / Unwired** |
+| **`bulbul`** | Text-to-Speech voice prompts | **Disabled / Unwired** |
 
 ---
 
 ## Checks & Tests
-
-Requires Node.js 20+:
 
 ```bash
 node --check panidone-extension/background.js
@@ -73,12 +61,3 @@ node --check panidone-extension/popup.js
 node --check panidone-extension/prompts.js
 node --test tests/day1.test.mjs
 ```
-
----
-
-## Troubleshooting (Load Unpacked)
-
-- **Extension does not scan an already-open tab:** Click **Scan Page** again—`popup.js` injects `content.js` dynamically via `chrome.scripting.executeScript` and retries.
-- **Browser internal pages (`chrome://`, `edge://`, extension store):** Chromium blocks content scripts on internal pages; test on any `https://` or `http://` form page.
-- **Resetting local data:** Use **Clear Vault** or **Clear** under **Settings · BYOK & Proxy Config** to wipe `chrome.storage.local`.
-

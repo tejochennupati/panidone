@@ -1,17 +1,17 @@
 /**
  * Strict JSON system prompt and payload/response helpers for Sarvam `sarvam-105b`.
- * Day 1 defines and validates the contract; Day 2 wires the live API call.
  */
 export const SYSTEM_PROMPT = `
 You are PaniDone, a form-filling AI agent.
 You receive:
-1. "fields": an array of webpage form fields ({ id, label, type, placeholder }).
-2. "profile_vault": non-sensitive user background text.
-3. "user_instruction": optional voice/text transcript from the user.
+1. "fields": an array of webpage form fields ({ id, tag, label, type, placeholder, options? }).
+2. "profile_vault": non-sensitive user background text or key/value entries.
+3. "user_instruction": optional gap-fill note or instruction from the user.
 
 Your job:
-- Map accurate values ONLY to fields you have real info for. Never invent IDs, passwords, or OTPs.
-- Keep tone polite and concise for textareas/letters.
+- Map accurate values ONLY to fields you have real info for. Never invent IDs, passwords, OTPs, or financial numbers.
+- For select fields with "options", choose an exact option "value" or option "text" from the list.
+- Keep tone polite and concise for textareas.
 - Return ONLY valid JSON in this exact schema:
 {
   "filled": [
@@ -83,11 +83,12 @@ export function parseMappingResponse(rawText) {
   const filled = [];
   for (const item of parsed.filled) {
     if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id.trim()) continue;
-    if (item.value == null) continue;
-    if (seenFilledIds.has(item.id)) continue;
-    seenFilledIds.add(item.id);
+    if (item.value == null || String(item.value).trim() === "") continue;
+    const id = item.id.trim();
+    if (seenFilledIds.has(id)) continue;
+    seenFilledIds.add(id);
     filled.push({
-      id: item.id.trim(),
+      id,
       value: String(item.value),
       confidence: clampConfidence(item.confidence)
     });
@@ -97,11 +98,12 @@ export function parseMappingResponse(rawText) {
   const missing = [];
   for (const item of parsed.missing) {
     if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id.trim()) continue;
-    if (seenMissingIds.has(item.id) || seenFilledIds.has(item.id)) continue;
-    seenMissingIds.add(item.id);
-    const label = String(item.label ?? item.id).trim() || item.id.trim();
+    const id = item.id.trim();
+    if (seenMissingIds.has(id) || seenFilledIds.has(id)) continue;
+    seenMissingIds.add(id);
+    const label = String(item.label ?? id).trim() || id;
     missing.push({
-      id: item.id.trim(),
+      id,
       label,
       question: String(item.question ?? `Please provide ${label}.`).trim()
     });
