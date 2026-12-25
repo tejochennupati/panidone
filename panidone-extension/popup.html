@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PaniDone</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"></div>
+          <div>
+            <h1>PaniDone</h1>
+            <p class="tagline">Sarvam Hackathon · Resolution 05</p>
+          </div>
+        </div>
+        <span id="vaultBadge" class="status-pill status-pending">Vault empty</span>
+      </header>
+
+      <main class="main">
+        <section class="card" aria-labelledby="vaultHeading">
+          <div class="section-head">
+            <div>
+              <h2 id="vaultHeading">My Profile Vault</h2>
+              <p class="subtitle">Save your basic details once so PaniDone never asks twice</p>
+            </div>
+            <button id="loadExampleBtn" type="button" class="btn-link">Reset Example</button>
+          </div>
+
+          <div class="guardrail-badge" role="note">
+            Do not enter passwords, OTPs, bank PINs, or Aadhaar/govt ID numbers.
+          </div>
+
+          <label class="sr-only" for="vaultInput">My Profile Vault details</label>
+          <textarea
+            id="vaultInput"
+            rows="5"
+            spellcheck="true"
+            placeholder="Paste or type your non-ID background details here..."
+          ></textarea>
+
+          <div class="row-actions">
+            <button id="saveVaultBtn" type="button" class="btn btn-primary">Save Vault</button>
+            <button id="clearVaultBtn" type="button" class="btn btn-ghost">Clear Vault</button>
+          </div>
+          <p id="vaultStatus" class="feedback" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card" aria-labelledby="scanHeading">
+          <div class="section-head">
+            <div>
+              <h2 id="scanHeading">Scan, Gap-Fill &amp; Preview</h2>
+              <p class="subtitle">Highlights Amber before fill, Green on Approve &amp; Fill (never auto-submits)</p>
+            </div>
+            <span id="fieldCountBadge" class="count-chip">0 fields</span>
+          </div>
+
+          <div class="row-actions">
+            <button id="scanPageBtn" type="button" class="btn btn-accent">Scan Page</button>
+            <button id="clearHighlightsBtn" type="button" class="btn btn-ghost">Clear</button>
+          </div>
+
+          <label class="input-label" for="gapInput">Gap-Fill Note / Transcript (optional)</label>
+          <textarea
+            id="gapInput"
+            rows="2"
+            placeholder="e.g. Reason for Leave: Attending Sarvam hackathon; City: Hyderabad"
+          ></textarea>
+
+          <div class="row-actions">
+            <button id="previewBtn" type="button" class="btn btn-secondary" disabled>
+              Preview Matches
+            </button>
+            <button
+              id="voiceGapBtn"
+              type="button"
+              class="btn btn-disabled btn-sm"
+              disabled
+              title="Voice gap-fill via Sarvam saaras (STT) and bulbul (TTS) is planned for Day 3"
+            >
+              Mic (Day 3)
+            </button>
+          </div>
+
+          <p id="scanStatus" class="feedback" role="status" aria-live="polite"></p>
+
+          <ul id="fieldList" class="field-list" aria-label="Scanned and proposed form fields">
+            <li class="empty-state">Open any webpage form and click <strong>Scan Page</strong>.</li>
+          </ul>
+
+          <button id="approveFillBtn" type="button" class="btn btn-primary" disabled>
+            Approve &amp; Fill
+          </button>
+        </section>
+
+        <details class="card settings-card">
+          <summary class="settings-summary">
+            <span>Settings · BYOK &amp; Proxy Config</span>
+            <span id="keyBadge" class="status-pill status-muted">Not set</span>
+          </summary>
+
+          <p class="subtitle settings-note">
+            Stored strictly in <code>chrome.storage.local</code> on your device. Never committed to Git.
+          </p>
+
+          <label class="input-label" for="apiKeyInput">Sarvam API Key (BYOK)</label>
+          <div class="key-row">
+            <input
+              id="apiKeyInput"
+              type="password"
+              autocomplete="off"
+              placeholder="Paste Sarvam API key (for Day 2-3 live calls)"
+            />
+            <button id="toggleKeyBtn" type="button" class="btn btn-ghost btn-sm">Show</button>
+          </div>
+
+          <label class="input-label" for="proxyUrlInput">Optional Proxy Endpoint (BYOK-free mode)</label>
+          <input
+            id="proxyUrlInput"
+            type="text"
+            autocomplete="off"
+            placeholder="https://your-proxy.example.com/api/panidone"
+          />
+
+          <div class="row-actions">
+            <button id="saveKeyBtn" type="button" class="btn btn-secondary">Save Settings</button>
+            <button id="clearKeyBtn" type="button" class="btn btn-ghost">Clear</button>
+          </div>
+          <p id="keyStatus" class="feedback" role="status" aria-live="polite"></p>
+        </details>
+      </main>
+    </div>
+
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

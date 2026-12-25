@@ -1,18 +1,27 @@
 # Environment variables & secrets (NEVER commit real API keys)
 .env
-.env.local
-.env.*.local
 .env.*
 !.env.example
 
-# Dependencies & virtual environments
+# Dependencies, build artifacts & virtual environments
 node_modules/
+dist/
+build/
+out/
+coverage/
+.vite/
 __pycache__/
 *.py[cod]
 *$py.class
 .venv/
 venv/
 env/
+
+# Extension packages & signing keys
+*.zip
+*.crx
+*.pem
+*.log
 
 # OS & editor junk files
 .DS_Store
