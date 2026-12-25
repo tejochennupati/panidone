@@ -1,0 +1,26 @@
+# Environment variables & secrets (NEVER commit real API keys)
+.env
+.env.local
+.env.*.local
+.env.*
+!.env.example
+
+# Dependencies & virtual environments
+node_modules/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# OS & editor junk files
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
