@@ -3,14 +3,14 @@
 > **Sarvam AI Year-End Hackathon (Dec 25–30)** · **Track: Resolution 05 — Stop Procrastinating**  
 > Manifest V3 Browser Extension (Chrome, Edge, Brave, Opera, Arc)
 
-**PaniDone** eliminates the initiation friction of everyday web forms. Instead of switching to a separate chatbot, you scan the active tab's form, pre-fill known non-ID details from your local **My Profile Vault**, add quick gap-fill notes, inspect **Amber (`#f59e0b`)** highlights, and click **Approve & Fill** to apply values cleanly—without ever auto-submitting.
+**PaniDone** eliminates the initiation friction of everyday web forms, text fields, and text areas. Instead of switching to a separate chatbot, you scan the active tab's forms, text fields, and text areas, pre-fill known non-ID details from your local **My Profile Vault**, add quick gap-fill notes, inspect **Amber (`#f59e0b`)** highlights, and click **Approve & Fill** to apply values cleanly—without ever auto-submitting.
 
 ---
 
 ## How It Works
 
 1. **My Profile Vault (One-Time Local Onboarding):** Save your basic non-ID background details once in `chrome.storage.local` using the editable example block, with instant **Save Vault**, **Reset Example**, and **Clear Vault** controls.
-2. **Scan Page (`content.js`):** Scans visible, editable `input`, `textarea`, `select`, and `contenteditable` fields on the active tab while resolving readable labels (`label[for]`, wrapping `<label>`, `aria-labelledby`, `aria-label`, nearby sibling tags, `placeholder`, `name`, `id`).
+2. **Scan Page (`content.js`):** Scans visible, editable forms, text fields, and text areas (`input`, `textarea`, `select`, and `contenteditable`) on the active tab while resolving readable labels (`label[for]`, wrapping `<label>`, `aria-labelledby`, `aria-label`, nearby sibling tags, `placeholder`, `name`, `id`).
 3. **Preview & Missing Fields Summary (`matcher.js` + `popup.js`):** Matches Vault facts and optional gap-fill notes, displays a live **Missing fields** summary in the popup, allows inline editing of proposed values, and highlights targets on the page in **Amber (`#f59e0b`)**.
 4. **Approve & Fill + Undo Fill:** Writes reviewed values via React/Vue/SPA-safe native property setters (`input`, `change`, and `blur` events), turns highlights **Green (`#10b981`)**, and lets you revert applied values with **Undo Fill** before you manually click **Submit**.
 
@@ -26,7 +26,7 @@
 2. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
 3. Enable **Developer mode** in the top-right corner.
 4. Click **Load unpacked** and select the `panidone-extension/` folder.
-5. Pin **PaniDone** to your toolbar, customize **My Profile Vault**, and test on any standard webpage form.
+5. Pin **PaniDone** to your toolbar, customize **My Profile Vault**, and test on any standard webpage with forms, text fields, or text areas.
 
 ---
 
