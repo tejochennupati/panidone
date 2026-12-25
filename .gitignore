@@ -21,6 +21,7 @@ env/
 *.zip
 *.crx
 *.pem
+*.key
 *.log
 
 # OS & editor junk files

@@ -118,16 +118,40 @@
               Preview Plan
             </button>
             <button
-              id="voiceToggleBtn"
+              id="voiceRecordBtn"
               type="button"
-              class="btn btn-disabled btn-sm"
-              disabled
-              aria-disabled="true"
-              title="Bulbul / Saaras voice endpoints are not wired yet"
+              class="btn btn-secondary btn-sm"
+              title="Record voice instruction and transcribe with Sarvam Saaras"
             >
-              Voice: Bulbul / Saaras (Unwired)
+              Voice Input (Saaras)
+            </button>
+            <button
+              id="voiceUploadBtn"
+              type="button"
+              class="btn btn-ghost btn-sm"
+              title="Upload audio clip to transcribe with Sarvam Saaras"
+            >
+              Audio File
+            </button>
+            <input id="voiceFileInput" type="file" accept="audio/*" class="hidden" />
+          </div>
+
+          <div class="voice-bar">
+            <label class="voice-toggle">
+              <input id="voiceReadbackToggle" type="checkbox" checked />
+              <span>Voice Readback (Bulbul)</span>
+            </label>
+            <button
+              id="speakSummaryBtn"
+              type="button"
+              class="btn btn-ghost btn-sm"
+              disabled
+              title="Read back the current summary using Sarvam Bulbul (or browser speech fallback)"
+            >
+              Speak Summary
             </button>
           </div>
+          <p id="voiceStatus" class="status-line" role="status" aria-live="polite"></p>
 
           <div class="status-bar">
             <p id="scanStatus" class="status-line" role="status" aria-live="polite"></p>
@@ -146,6 +170,15 @@
           <div class="actions-row">
             <button id="approveFillBtn" type="button" class="btn btn-approve" disabled>
               Approve &amp; Fill
+            </button>
+            <button
+              id="fillCopyFallbackBtn"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              disabled
+              title="Apply editable fields and copy planned values to clipboard for non-editable fields"
+            >
+              Fill + Copy Fallback
             </button>
             <button id="undoFillBtn" type="button" class="btn btn-ghost btn-sm" disabled>
               Undo

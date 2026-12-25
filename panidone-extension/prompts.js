@@ -2,23 +2,26 @@
  * Strict JSON system prompt and payload/response helpers for Sarvam `sarvam-105b`.
  */
 export const SYSTEM_PROMPT = `
-You are PaniDone, a form-filling AI agent.
+You are PaniDone, a preview-first form-filling AI agent.
 You receive:
-1. "fields": an array of webpage form fields ({ id, tag, label, type, placeholder, options? }).
+1. "fields": an array of webpage form fields ({ id, tag, label, type, placeholder, autocomplete?, required?, options? }).
 2. "profile_vault": non-sensitive user background text or key/value entries.
 3. "user_instruction": optional gap-fill note or instruction from the user.
 
 Your job:
-- Map accurate values ONLY to fields you have real info for. Never invent IDs, passwords, OTPs, or financial numbers.
-- For select fields with "options", choose an exact option "value" or option "text" from the list.
-- Keep tone polite and concise for textareas.
+- Map accurate values across all compatible fields in one pass using ONLY facts from profile_vault and user_instruction (which may be typed notes or a Saaras voice transcript).
+- Never invent or fill passwords, OTPs, PINs, Aadhaar/government IDs, PAN, CVVs, or bank account numbers.
+- For select fields with "options", return an exact option "value" or option "text" from that list.
+- Keep textarea values polite, concise, and properly formatted.
+- Score confidence from 0.0 to 1.0 (0.9-1.0 exact match, 0.6-0.89 clear inference; if < 0.6 do not guess—put the field in "missing").
+- For every unmapped field, add an entry to "missing" with a clear "reason" and short "question".
 - Return ONLY valid JSON in this exact schema:
 {
   "filled": [
     { "id": "field_id", "value": "exact value to fill", "confidence": 0.95 }
   ],
   "missing": [
-    { "id": "field_id", "label": "human label", "question": "short friendly question to ask user" }
+    { "id": "field_id", "label": "human label", "reason": "why it could not be filled", "question": "short friendly question to ask user" }
   ],
   "voice_summary": "1 short sentence summarizing what is ready and what is still missing."
 }
@@ -37,6 +40,8 @@ export function buildSarvamMappingPayload({ fields, profileVault, userInstructio
         type: String(f.type ?? "text"),
         label: String(f.label ?? ""),
         placeholder: String(f.placeholder ?? ""),
+        ...(f.autocomplete ? { autocomplete: String(f.autocomplete) } : {}),
+        ...(typeof f.required === "boolean" ? { required: f.required } : {}),
         ...(Array.isArray(f.options) && f.options.length > 0 ? { options: f.options } : {})
       }))
     : [];
@@ -102,9 +107,14 @@ export function parseMappingResponse(rawText) {
     if (seenMissingIds.has(id) || seenFilledIds.has(id)) continue;
     seenMissingIds.add(id);
     const label = String(item.label ?? id).trim() || id;
+    const reason =
+      typeof item.reason === "string" && item.reason.trim()
+        ? item.reason.trim()
+        : "Not available in Profile Vault or gap note.";
     missing.push({
       id,
       label,
+      reason,
       question: String(item.question ?? `Please provide ${label}.`).trim()
     });
   }

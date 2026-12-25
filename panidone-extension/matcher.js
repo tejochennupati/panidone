@@ -6,6 +6,16 @@
 export const SENSITIVE_PATTERN =
   /(\bpassword\b|\bpasscode\b|\bpin\b|\botp\b|\bone[-_\s]?time\b|\baadhaar\b|\badhar\b|\bgov(?:ernmen)?t\s*id\b|\bpan\s*(?:card|no|number)?\b|\bcvv\b|\bcvc\b|\bssn\b|\bpassport\b|\bbank\s*account\b)/i;
 
+const NON_PERSONAL_NAME_PATTERN =
+  /\b(?:company|org(?:anization)?|employer|business|firm|startup|project|domain|team|user|account|bank|college|school|university|institute|product|app|repo(?:sitory)?|file|event|track|city|street|emergency|father(?:'s|s)?|mother(?:'s|s)?|parent(?:'s|s)?|spouse(?:'s|s)?|guardian(?:'s|s)?)\s*name\b|\bname\s+of\s+(?:the\s+)?(?:company|org(?:anization)?|project|school|college|university|institute|team|business|firm|startup|bank)\b/i;
+
+function isPersonalNameHint(hint) {
+  if (NON_PERSONAL_NAME_PATTERN.test(hint)) {
+    return false;
+  }
+  return /\b(full\s*name|your\s*name|applicant\s*name|student\s*name|candidate\s*name|name)\b/i.test(hint);
+}
+
 /**
  * Returns true if a field label or value appears to reference excluded sensitive data.
  * @param {string} text
@@ -96,13 +106,32 @@ export function parseVaultFacts(vaultText) {
 export function parseGapNotes(gapText) {
   const rawNote = String(gapText || "").trim();
   const pairs = [];
+  const seen = new Set();
 
-  for (const line of rawNote.split(/\n|;/)) {
-    const idx = line.indexOf(":");
-    if (idx > 0) {
-      const key = line.slice(0, idx).trim().toLowerCase();
-      const value = line.slice(idx + 1).trim();
-      if (key && value && !isSensitiveText(`${key} ${value}`)) {
+  for (const segment of rawNote.split(/\n|;|(?:\band\b)/i)) {
+    const line = segment.trim();
+    if (!line) continue;
+
+    let key = "";
+    let value = "";
+    const colonIdx = line.indexOf(":");
+    if (colonIdx > 0) {
+      key = line.slice(0, colonIdx).trim().toLowerCase();
+      value = line.slice(colonIdx + 1).trim();
+    } else {
+      const spokenMatch = line.match(
+        /^(?:my\s+)?([a-z][a-z\s]{1,24}?)\s+(?:is|are)\s+(.+)$/i
+      );
+      if (spokenMatch) {
+        key = spokenMatch[1].trim().toLowerCase();
+        value = spokenMatch[2].trim();
+      }
+    }
+
+    if (key && value && !isSensitiveText(`${key} ${value}`)) {
+      const sig = `${key}:${value}`;
+      if (!seen.has(sig)) {
+        seen.add(sig);
         pairs.push({ key, value });
       }
     }
@@ -147,7 +176,7 @@ export function buildLocalPreviewPlan({ fields, profileVault, gapInstruction = "
         matchedValue = facts.email || null;
       } else if (field.type === "tel" || /\b(phone|mobile|contact\s*no|whatsapp)\b/i.test(hint)) {
         matchedValue = facts.phone || null;
-      } else if (/\b(full\s*name|your\s*name|applicant\s*name|student\s*name|name)\b/i.test(hint)) {
+      } else if (isPersonalNameHint(hint)) {
         matchedValue = facts.name || null;
       } else if (/\b(role|title|designation|position|occupation)\b/i.test(hint)) {
         matchedValue = facts.role || null;
@@ -176,10 +205,28 @@ export function buildLocalPreviewPlan({ fields, profileVault, gapInstruction = "
     }
 
     if (matchedValue != null && String(matchedValue).trim()) {
+      let resolvedValue = String(matchedValue).trim();
+      if (field.tag === "select" && Array.isArray(field.options) && field.options.length > 0) {
+        const normalized = resolvedValue.toLowerCase();
+        const optionMatch =
+          field.options.find((opt) => String(opt.value ?? "").trim().toLowerCase() === normalized) ||
+          field.options.find((opt) => String(opt.text ?? "").trim().toLowerCase() === normalized);
+        if (!optionMatch) {
+          missing.push({
+            id: field.id,
+            label,
+            reason: `Value "${resolvedValue}" did not match any select option.`,
+            question: `Which option should be selected for "${label}"?`
+          });
+          continue;
+        }
+        resolvedValue = String(optionMatch.value || optionMatch.text);
+      }
+
       filled.push({
         id: field.id,
         label,
-        value: String(matchedValue).trim(),
+        value: resolvedValue,
         confidence: source === "gap" ? 0.95 : 0.9,
         source
       });
@@ -187,6 +234,7 @@ export function buildLocalPreviewPlan({ fields, profileVault, gapInstruction = "
       missing.push({
         id: field.id,
         label,
+        reason: "No matching detail in Profile Vault or gap note.",
         question: `What should go in "${label}"?`
       });
     }

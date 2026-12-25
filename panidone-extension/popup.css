@@ -297,6 +297,33 @@ button:focus-visible {
   font-size: 11px;
 }
 
+.btn-recording {
+  background: var(--terracotta);
+  color: #FCFBF8;
+  border-color: var(--terracotta);
+}
+
+.voice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.voice-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+
 .btn-danger-outline {
   background: var(--danger-soft);
   color: var(--danger);

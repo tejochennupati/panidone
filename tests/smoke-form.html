@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PaniDone Smoke Test Form</title>
+    <style>
+      body { font-family: "Segoe UI", system-ui, sans-serif; background: #F6F3EC; color: #182026; margin: 24px auto; max-width: 680px; padding: 0 16px; }
+      h1 { font-family: Georgia, serif; margin-bottom: 4px; }
+      p.note { color: #52606D; font-size: 13px; margin-top: 0; }
+      form { background: #FCFBF8; border: 1px solid #DDD5C7; border-radius: 10px; padding: 18px; display: grid; gap: 12px; }
+      label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
+      input, select, textarea, [contenteditable="true"] { padding: 8px 10px; border: 1px solid #DDD5C7; border-radius: 7px; font: inherit; font-weight: 400; background: #fff; }
+      .sensitive { border-style: dashed; background: #FFF8F6; }
+      button { background: #D95D39; color: #FCFBF8; border: none; border-radius: 8px; padding: 10px 14px; font-weight: 600; cursor: pointer; }
+      #submitBanner { display: none; padding: 10px; border-radius: 8px; background: rgba(42,123,111,0.12); color: #2A7B6F; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>PaniDone Smoke-Test Application Form</h1>
+    <p class="note">Test Scan Page, Voice Input (Saaras), Preview (#E09F1F), Approve &amp; Fill (#2A7B6F), Undo, and sensitive-field exclusion.</p>
+
+    <form id="smokeForm">
+      <label for="full_name">Full Name <input id="full_name" name="full_name" type="text" placeholder="Your full name" /></label>
+      <label for="email">Email <input id="email" name="email" type="email" placeholder="you@example.com" /></label>
+      <label for="phone">Phone <input id="phone" name="phone" type="tel" placeholder="+91 ..." /></label>
+      <label for="college_name">College Name <input id="college_name" name="college_name" type="text" placeholder="Your university or college" /></label>
+      <label for="company_name">Company Name <input id="company_name" name="company_name" type="text" placeholder="Optional organization" /></label>
+      <label for="city">City <input id="city" name="city" type="text" placeholder="e.g. Hyderabad" /></label>
+      <label for="branch">Branch
+        <select id="branch" name="branch">
+          <option value="">Select branch</option>
+          <option value="cse">Computer Science</option>
+          <option value="ece">Electronics</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <label for="reason">Reason for Applying <textarea id="reason" name="reason" rows="3" placeholder="Why are you applying?"></textarea></label>
+      <label>Short Bio (contenteditable)
+        <div id="bio_editable" contenteditable="true" role="textbox" aria-label="Short Bio"></div>
+      </label>
+
+      <hr />
+      <label class="sensitive" for="pwd">Password (Excluded) <input id="pwd" type="password" placeholder="Must never be scanned" /></label>
+      <label class="sensitive" for="otp">OTP (Excluded) <input id="otp" type="text" autocomplete="one-time-code" placeholder="Must never be scanned" /></label>
+      <label class="sensitive" for="aadhaar">Aadhaar Number (Excluded) <input id="aadhaar" type="text" placeholder="Must never be scanned" /></label>
+      <label class="sensitive" for="gov_id">Government ID (Excluded) <input id="gov_id" type="text" placeholder="Must never be scanned" /></label>
+      <label class="sensitive" for="bank_acc">Bank Account (Excluded) <input id="bank_acc" type="text" placeholder="Must never be scanned" /></label>
+
+      <button type="submit">Manual Submit (Human Only)</button>
+      <div id="submitBanner">Manual submit clicked by human!</div>
+    </form>
+
+    <script>
+      document.getElementById("smokeForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        document.getElementById("submitBanner").style.display = "block";
+      });
+    </script>
+  </body>
+</html>

@@ -25,7 +25,7 @@
   ]);
 
   const SENSITIVE_HINT_REGEX =
-    /(\bpassword\b|\bpasscode\b|\bpin\b|\botp\b|\bone[-_\s]?time\b|\baadhaar\b|\badhar\b|\bpan\s*(?:card|no|number)?\b|\bcvv\b|\bcvc\b|\bssn\b|\bpassport\b)/i;
+    /(\bpassword\b|\bpasscode\b|\bpin\b|\botp\b|\bone[-_\s]?time\b|\baadhaar\b|\badhar\b|\bgov(?:ernmen)?t\s*id\b|\bpan\s*(?:card|no|number)?\b|\bcvv\b|\bcvc\b|\bssn\b|\bpassport\b|\bbank\s*account\b)/i;
 
   const fieldRegistry = new Map();
   const originalVisualState = new Map();
@@ -38,10 +38,12 @@
 
   function isContentEditableElement(el) {
     if (!el) return false;
+    const attr = el.getAttribute?.("contenteditable");
     return (
       el.isContentEditable === true ||
-      el.getAttribute?.("contenteditable") === "true" ||
-      el.getAttribute?.("contenteditable") === ""
+      attr === "true" ||
+      attr === "" ||
+      attr === "plaintext-only"
     );
   }
 
@@ -122,6 +124,18 @@
       if (prevText) return prevText.slice(0, 80);
     }
 
+    if (typeof el.closest === "function") {
+      const questionRoot = el.closest('[role="listitem"], .freebirdFormviewerComponentsQuestionBaseRoot');
+      const heading = questionRoot?.querySelector?.('[role="heading"]');
+      const headingText = extractLabelText(heading);
+      if (headingText) return headingText.slice(0, 80);
+
+      const fieldset = el.closest("fieldset");
+      const legend = fieldset?.querySelector?.("legend");
+      const legendText = extractLabelText(legend);
+      if (legendText) return legendText.slice(0, 80);
+    }
+
     return collapseWhitespace(
       el.placeholder || el.name || el.id || el.tagName?.toLowerCase() || "field"
     ).slice(0, 80);
@@ -145,11 +159,23 @@
   function scanFields(doc = document) {
     fieldRegistry.clear();
     const candidates = Array.from(
-      doc.querySelectorAll('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+      new Set(
+        doc.querySelectorAll(
+          'input, textarea, select, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]'
+        )
+      )
     );
 
     const visibleEditable = candidates.filter((el) => {
       if (el.disabled || el.readOnly) return false;
+      const tag = String(el.tagName || "").toLowerCase();
+      if (
+        el.getAttribute?.("role") === "textbox" &&
+        !["input", "textarea"].includes(tag) &&
+        !isContentEditableElement(el)
+      ) {
+        return false;
+      }
       if (!isElementVisible(el)) return false;
       const label = getReadableLabel(el, doc);
       return !isSensitiveField(el, label);
@@ -160,13 +186,17 @@
       fieldRegistry.set(uid, el);
       const tag = String(el.tagName || "input").toLowerCase();
       const contentEditable = isContentEditableElement(el);
+      const autocomplete = collapseWhitespace(el.getAttribute?.("autocomplete") || "");
+      const required = Boolean(el.required || el.getAttribute?.("aria-required") === "true");
 
       const metadata = {
         id: uid,
         tag: contentEditable ? "contenteditable" : tag,
         type: tag === "input" ? String(el.type || "text").toLowerCase() : contentEditable ? "contenteditable" : tag,
         label: getReadableLabel(el, doc),
-        placeholder: collapseWhitespace(el.placeholder || "")
+        placeholder: collapseWhitespace(el.placeholder || ""),
+        ...(autocomplete ? { autocomplete } : {}),
+        ...(required ? { required } : {})
       };
 
       if (tag === "select" && el.options) {
@@ -190,21 +220,29 @@
     return String(el.value ?? "");
   }
 
-  function dispatchFrameworkEvents(el) {
+  function dispatchFrameworkEvents(el, prevValue = "") {
+    if (el?._valueTracker && typeof el._valueTracker.setValue === "function") {
+      el._valueTracker.setValue(String(prevValue));
+    }
     if (typeof el.dispatchEvent !== "function") return;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    const inputEvt =
+      typeof InputEvent === "function"
+        ? new InputEvent("input", { bubbles: true, cancelable: true, data: getElementValue(el) })
+        : new Event("input", { bubbles: true });
+    el.dispatchEvent(inputEvt);
     el.dispatchEvent(new Event("change", { bubbles: true }));
     el.dispatchEvent(new Event("blur", { bubbles: true }));
   }
 
   function setNativeValue(el, value) {
-    if (!el) return false;
+    if (!el || el.isConnected === false) return false;
     const strValue = String(value);
+    const prevValue = getElementValue(el);
     const tag = String(el.tagName || "").toUpperCase();
 
     if (isContentEditableElement(el)) {
       el.textContent = strValue;
-      dispatchFrameworkEvents(el);
+      dispatchFrameworkEvents(el, prevValue);
       return true;
     }
 
@@ -228,7 +266,7 @@
       if (selectSetter) selectSetter.call(el, targetVal);
       else el.value = targetVal;
 
-      dispatchFrameworkEvents(el);
+      dispatchFrameworkEvents(el, prevValue);
       return true;
     }
 
@@ -246,7 +284,7 @@
       el.value = strValue;
     }
 
-    dispatchFrameworkEvents(el);
+    dispatchFrameworkEvents(el, prevValue);
     return true;
   }
 
@@ -327,26 +365,42 @@
   }
 
   function undoLastApply() {
-    let undone = 0;
+    if (previousValues.size === 0) return 0;
+    const snapshot = Array.from(previousValues.entries());
     const planById = new Map(pendingPlan.map((item) => [item.id, item]));
+    const revertedIds = [];
 
-    for (const [id, prevValue] of previousValues.entries()) {
+    for (const [id, prevValue] of snapshot) {
       const el = fieldRegistry.get(id);
-      if (el) {
-        setNativeValue(el, prevValue);
-        const planned = planById.get(id);
-        if (planned) {
-          markVisualState(el, {
-            outline: "2px solid #E09F1F",
-            status: "preview",
-            title: `PaniDone preview: ${String(planned.value ?? "")}`
-          });
+      if (!el) continue;
+      const ok = setNativeValue(el, prevValue);
+      if (!ok) {
+        for (const revertedId of revertedIds) {
+          const revertedEl = fieldRegistry.get(revertedId);
+          const planned = planById.get(revertedId);
+          if (revertedEl && planned?.value != null) {
+            setNativeValue(revertedEl, String(planned.value));
+          }
         }
-        undone += 1;
+        return 0;
+      }
+      revertedIds.push(id);
+    }
+
+    for (const id of revertedIds) {
+      const el = fieldRegistry.get(id);
+      const planned = planById.get(id);
+      if (el && planned) {
+        markVisualState(el, {
+          outline: "2px solid #E09F1F",
+          status: "preview",
+          title: `PaniDone preview: ${String(planned.value ?? "")}`
+        });
       }
     }
+
     previousValues.clear();
-    return undone;
+    return revertedIds.length;
   }
 
   if (typeof chrome !== "undefined" && chrome.runtime?.onMessage && !globalThis.__paniDoneInitialized) {

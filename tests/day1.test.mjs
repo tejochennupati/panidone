@@ -17,10 +17,26 @@ import {
 } from "../panidone-extension/matcher.js";
 import {
   SARVAM_CHAT_ENDPOINT,
+  SARVAM_STT_ENDPOINT,
+  SARVAM_TTS_ENDPOINT,
   SARVAM_MODEL,
+  SARVAM_STT_MODEL,
+  SARVAM_TTS_MODEL,
+  buildSarvamSttRequest,
+  buildSarvamTtsRequest,
+  transcribeWithSaaras,
+  synthesizeWithBulbul,
   planFillWithSarvam,
   testSarvamConnection
 } from "../panidone-extension/background.js";
+import {
+  SESSION_STORAGE_KEY,
+  getSessionStorageArea,
+  savePopupSessionState,
+  loadPopupSessionState,
+  clearPopupSessionState,
+  buildCopyFallbackText
+} from "../panidone-extension/popup.js";
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -103,6 +119,9 @@ test("repo stays lean without ADR.md, PANIDONE_SPEC.md, docs/, or media/", () =>
   assert.equal(fs.existsSync(path.join(repoRoot, "README.md")), true);
   assert.equal(fs.existsSync(path.join(repoRoot, ".gitignore")), true);
   assert.equal(fs.existsSync(path.join(repoRoot, ".env.example")), true);
+
+  const readmeLines = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8").split(/\r?\n/);
+  assert.ok(readmeLines.length <= 80, `README.md should stay <= 80 lines (got ${readmeLines.length})`);
 });
 
 test("manifest.json follows Manifest V3 contract and icons exist as valid PNGs", () => {
@@ -111,6 +130,7 @@ test("manifest.json follows Manifest V3 contract and icons exist as valid PNGs",
   assert.equal(manifest.name, "PaniDone");
   assert.deepEqual(manifest.permissions, ["activeTab", "storage", "scripting"]);
   assert.deepEqual(manifest.host_permissions, ["https://api.sarvam.ai/*"]);
+  assert.deepEqual(manifest.optional_host_permissions, ["https://*/*", "http://*/*"]);
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.equal(manifest.background.service_worker, "background.js");
   assert.deepEqual(manifest.content_scripts[0].js, ["content.js"]);
@@ -144,8 +164,10 @@ test("prompts.js validates strict JSON schema, deduplicates IDs, and clamps conf
   assert.equal(parsed.filled[0].confidence, 1);
   assert.equal(parsed.missing.length, 1);
   assert.equal(parsed.missing[0].id, "pd_1");
+  assert.match(parsed.missing[0].reason, /Not available/i);
 
   assert.throws(() => parseMappingResponse(""), /Empty mapping response/);
+  assert.throws(() => parseMappingResponse("{invalid-json"), SyntaxError);
   assert.throws(() => parseMappingResponse("[]"), /JSON object/);
   assert.throws(() => parseMappingResponse('{"filled":"bad","missing":[]}'), /"filled" and "missing" arrays/);
 });
@@ -171,21 +193,29 @@ test("matcher.js filters sensitive entries, respects enabled toggles, and matche
       { id: "pd_0", tag: "input", type: "text", label: "Full Name", placeholder: "" },
       { id: "pd_1", tag: "input", type: "email", label: "Email", placeholder: "" },
       { id: "pd_2", tag: "textarea", type: "textarea", label: "Reason for Leave", placeholder: "" },
-      { id: "pd_3", tag: "input", type: "text", label: "Aadhaar Number", placeholder: "" }
+      { id: "pd_3", tag: "input", type: "text", label: "Aadhaar Number", placeholder: "" },
+      { id: "pd_4", tag: "input", type: "text", label: "Company Name", placeholder: "" },
+      { id: "pd_5", tag: "input", type: "text", label: "Father's Name", placeholder: "" },
+      { id: "pd_6", tag: "input", type: "text", label: "College Name", placeholder: "" }
     ],
-    profileVault: text,
+    profileVault: `${text}\nEducation: IIT Hyderabad`,
     gapInstruction: "Reason for Leave: Attending Sarvam hackathon"
   });
 
-  assert.equal(plan.filled.length, 3);
-  assert.equal(plan.missing.length, 0);
+  assert.equal(plan.filled.length, 4);
+  assert.equal(plan.missing.length, 2);
   assert.deepEqual(
     plan.filled.map((item) => ({ id: item.id, value: item.value })),
     [
       { id: "pd_0", value: "Surya" },
       { id: "pd_1", value: "surya@example.com" },
-      { id: "pd_2", value: "Attending Sarvam hackathon" }
+      { id: "pd_2", value: "Attending Sarvam hackathon" },
+      { id: "pd_6", value: "IIT Hyderabad" }
     ]
+  );
+  assert.deepEqual(
+    plan.missing.map((item) => item.id),
+    ["pd_4", "pd_5"]
   );
 });
 
@@ -266,16 +296,81 @@ test("background.js wires PD_PLAN_FILL and PD_TEST_CONNECTION to Sarvam 105B wit
     () => testSarvamConnection({ apiKey: "sk_dummy_secret_value_12345" }, failingFetch),
     (err) => !String(err?.message || "").includes("sk_dummy_secret_value_12345")
   );
+
+  // Offline / no-key local matcher fallback
+  const noKeyResult = await planFillWithSarvam({
+    fields: [
+      { id: "pd_0", tag: "input", type: "text", label: "Full Name", placeholder: "" },
+      { id: "pd_1", tag: "input", type: "text", label: "Reason", placeholder: "" }
+    ],
+    vaultEntries: [{ label: "Name", value: "Surya", enabled: true }],
+    apiKey: "",
+    proxyUrl: ""
+  });
+  assert.equal(noKeyResult.source, "local-matcher");
+  assert.equal(noKeyResult.plan.filled[0].value, "Surya");
+  assert.equal(noKeyResult.plan.missing[0].id, "pd_1");
+  assert.ok(noKeyResult.plan.missing[0].reason.length > 0);
+
+  // Retry/backoff on transient 429/5xx eventually succeeds
+  let retryCalls = 0;
+  const retryThenOkFetch = async (url, init) => {
+    retryCalls += 1;
+    if (retryCalls === 1) {
+      return { ok: false, status: 429, async text() { return "rate limit"; } };
+    }
+    if (retryCalls === 2) {
+      return { ok: false, status: 503, async text() { return "upstream busy"; } };
+    }
+    return mockFetchOk(url, init);
+  };
+  const retriedPlan = await planFillWithSarvam(
+    {
+      fields: [{ id: "pd_0", tag: "input", type: "text", label: "Name", placeholder: "" }],
+      vaultEntries: [{ label: "Name", value: "Surya", enabled: true }],
+      apiKey: "test-key",
+      maxRetries: 2,
+      retryDelayMs: 0
+    },
+    retryThenOkFetch
+  );
+  assert.equal(retryCalls, 3);
+  assert.equal(retriedPlan.source, "sarvam-105b");
+
+  // Retry exhaustion falls back to local matcher cleanly
+  const always502Fetch = async () => ({ ok: false, status: 502, async text() { return "bad gateway"; } });
+  const exhaustedPlan = await planFillWithSarvam(
+    {
+      fields: [{ id: "pd_0", tag: "input", type: "text", label: "Name", placeholder: "" }],
+      vaultEntries: [{ label: "Name", value: "Surya", enabled: true }],
+      apiKey: "test-key",
+      maxRetries: 1,
+      retryDelayMs: 0
+    },
+    always502Fetch
+  );
+  assert.equal(exhaustedPlan.source, "fallback-local");
+  assert.match(exhaustedPlan.fallbackReason, /502/);
+  assert.equal(exhaustedPlan.plan.filled[0].value, "Surya");
 });
 
-test("API key isolation: content.js never accesses storage/keys and popup masks key input", () => {
+test("API key isolation: content.js never accesses storage/keys and background.js rejects tab senders", () => {
   const contentSource = fs.readFileSync(path.join(extDir, "content.js"), "utf8");
   assert.doesNotMatch(contentSource, /chrome\.storage/);
   assert.doesNotMatch(contentSource, /sarvamApiKey/);
   assert.doesNotMatch(contentSource, /api-subscription-key/);
 
+  const backgroundSource = fs.readFileSync(path.join(extDir, "background.js"), "utf8");
+  assert.match(backgroundSource, /sender\?\.tab/);
+  assert.match(backgroundSource, /PD_VOICE_STT/);
+  assert.match(backgroundSource, /PD_VOICE_TTS/);
+
   const popupHtml = fs.readFileSync(path.join(extDir, "popup.html"), "utf8");
   assert.match(popupHtml, /id="apiKeyInput"[\s\S]*type="password"/);
+
+  const popupJs = fs.readFileSync(path.join(extDir, "popup.js"), "utf8");
+  assert.match(popupJs, /document\.createElement\(isMultiLine \? "textarea" : "input"\)/);
+  assert.match(popupJs, /querySelectorAll\("\.preview-input"\)/);
 });
 
 test("content.js resolves labels, filters sensitive fields, and previews/applies/undoes with editorial colors", () => {
@@ -307,6 +402,8 @@ test("content.js resolves labels, filters sensitive fields, and previews/applies
   const otpInput = makeMockElement({ id: "otp_code", type: "text", autocomplete: "one-time-code", placeholder: "OTP" });
   const aadhaarInput = makeMockElement({ id: "aadhaar_no", type: "text", placeholder: "Aadhaar Number" });
   const panInput = makeMockElement({ id: "pan_no", type: "text", placeholder: "PAN Card" });
+  const govIdInput = makeMockElement({ id: "gov_id", type: "text", placeholder: "Government ID" });
+  const bankAccInput = makeMockElement({ id: "bank_acc", type: "text", placeholder: "Bank Account Number" });
   const cvvInput = makeMockElement({ id: "card_cvv", type: "text", placeholder: "CVV" });
   const checkboxInput = makeMockElement({ id: "agree", type: "checkbox" });
   const hiddenInput = makeMockElement({ id: "csrf", type: "hidden" });
@@ -329,6 +426,8 @@ test("content.js resolves labels, filters sensitive fields, and previews/applies
         otpInput,
         aadhaarInput,
         panInput,
+        govIdInput,
+        bankAccInput,
         cvvInput,
         checkboxInput,
         hiddenInput
@@ -360,17 +459,199 @@ test("content.js resolves labels, filters sensitive fields, and previews/applies
   assert.equal(branchSelect.value, "cse");
   assert.equal(bioEditable.textContent, "B.Tech CSE student");
   assert.equal(nameInput.style.outline, "2px solid #2A7B6F");
+  assert.equal(nameInput.getAttribute("data-panidone-status"), "applied");
 
   const undoneCount = contentHelpers.undoLastApply();
   assert.equal(undoneCount, 3);
   assert.equal(nameInput.value, "Old Name");
   assert.equal(nameInput.style.outline, "2px solid #E09F1F");
+  assert.equal(nameInput.getAttribute("data-panidone-status"), "preview");
+  assert.equal(contentHelpers.undoLastApply(), 0);
 
   contentHelpers.clearHighlights();
   assert.equal(nameInput.style.outline, "");
+  assert.equal(nameInput.getAttribute("data-panidone-status"), null);
 });
 
-test("popup.html and popup.css implement editorial palette, skippable onboarding, + vault, and unwired voice toggle", () => {
+test("popup.js session state persistence helpers and Fill + Copy Fallback formatter work offline", async () => {
+  const sessionStore = new Map();
+  const mockChromeSession = {
+    storage: {
+      session: {
+        async get(key) {
+          return { [key]: sessionStore.get(key) };
+        },
+        async set(obj) {
+          for (const [k, v] of Object.entries(obj)) sessionStore.set(k, v);
+        },
+        async remove(key) {
+          sessionStore.delete(key);
+        }
+      }
+    }
+  };
+
+  const area = getSessionStorageArea(mockChromeSession);
+  await savePopupSessionState(
+    {
+      tabId: 42,
+      pageUrl: "https://example.com/form",
+      scannedFields: [
+        { id: "pd_0", label: "Full Name" },
+        { id: "pd_1", label: "Bio" }
+      ],
+      previewItems: [
+        { id: "pd_0", value: "Surya" },
+        { id: "pd_1", value: "Builder" }
+      ],
+      planSource: "local-matcher"
+    },
+    area
+  );
+
+  const loaded = await loadPopupSessionState(area);
+  assert.equal(loaded.tabId, 42);
+  assert.equal(loaded.scannedFields.length, 2);
+  assert.equal(loaded.previewItems.length, 2);
+  assert.equal(sessionStore.has(SESSION_STORAGE_KEY), true);
+
+  const copyText = buildCopyFallbackText({
+    scannedFields: loaded.scannedFields,
+    previewItems: loaded.previewItems
+  });
+  assert.equal(copyText, "Full Name: Surya\nBio: Builder");
+
+  await clearPopupSessionState(area);
+  assert.equal(await loadPopupSessionState(area), null);
+
+  // Fallback when chrome.storage.session is unavailable
+  const localArea = getSessionStorageArea({
+    storage: {
+      local: {
+        async get() { return {}; },
+        async set() {},
+        async remove() {}
+      }
+    }
+  });
+  assert.equal(typeof localArea.get, "function");
+  const memArea = getSessionStorageArea(undefined);
+  await savePopupSessionState({ tabId: 7, scannedFields: [{ id: "pd_0", label: "Name" }], previewItems: [] }, memArea);
+  const memLoaded = await loadPopupSessionState(memArea);
+  assert.equal(memLoaded.tabId, 7);
+  await clearPopupSessionState(memArea);
+});
+
+test("background.js wires PD_VOICE_STT (Saaras) and PD_VOICE_TTS (Bulbul) with redaction and fallbacks", async () => {
+  const sampleBase64 = Buffer.from("RIFFtestWAVE").toString("base64");
+
+  const sttReq = buildSarvamSttRequest({
+    audioBase64: sampleBase64,
+    mimeType: "audio/wav",
+    fileName: "clip.wav",
+    apiKey: "test-voice-key"
+  });
+  assert.equal(sttReq.endpoint, SARVAM_STT_ENDPOINT);
+  assert.equal(sttReq.headers["api-subscription-key"], "test-voice-key");
+  assert.equal(sttReq.headers["Content-Type"], undefined);
+  assert.equal(sttReq.formData.get("model"), SARVAM_STT_MODEL);
+  assert.equal(sttReq.formData.get("mode"), "transcribe");
+
+  const proxySttReq = buildSarvamSttRequest({
+    audioBase64: sampleBase64,
+    proxyUrl: "https://proxy.example.com/v1/chat/completions"
+  });
+  assert.equal(proxySttReq.endpoint, "https://proxy.example.com/speech-to-text");
+
+  const noKeyStt = await transcribeWithSaaras({ audioBase64: sampleBase64 });
+  assert.equal(noKeyStt.ok, false);
+  assert.equal(noKeyStt.fallback, "manual-text");
+
+  const mockSttOk = async () => ({
+    ok: true,
+    status: 200,
+    async text() {
+      return JSON.stringify({ transcript: "City is Hyderabad", language_code: "en-IN" });
+    }
+  });
+  const sttOk = await transcribeWithSaaras(
+    { audioBase64: sampleBase64, apiKey: "test-voice-key", retryDelayMs: 0 },
+    mockSttOk
+  );
+  assert.equal(sttOk.ok, true);
+  assert.equal(sttOk.model, SARVAM_STT_MODEL);
+  assert.equal(sttOk.transcript, "City is Hyderabad");
+
+  const mockVoiceFail = async () => ({
+    ok: false,
+    status: 401,
+    async text() {
+      return JSON.stringify({ error: "Rejected key sk_dummy_secret_value_98765" });
+    }
+  });
+  const sttFail = await transcribeWithSaaras(
+    { audioBase64: sampleBase64, apiKey: "sk_dummy_secret_value_98765", retryDelayMs: 0 },
+    mockVoiceFail
+  );
+  assert.equal(sttFail.ok, false);
+  assert.equal(sttFail.fallback, "manual-text");
+  assert.match(sttFail.error, /401/);
+  assert.doesNotMatch(sttFail.error, /sk_dummy_secret_value_98765/);
+
+  const ttsReq = buildSarvamTtsRequest({
+    text: "Prepared 3 fields; 1 remaining.",
+    apiKey: "test-voice-key"
+  });
+  assert.equal(ttsReq.endpoint, SARVAM_TTS_ENDPOINT);
+  assert.equal(ttsReq.headers["api-subscription-key"], "test-voice-key");
+  assert.equal(ttsReq.body.model, SARVAM_TTS_MODEL);
+  assert.equal(ttsReq.body.output_audio_codec, "wav");
+
+  const noKeyTts = await synthesizeWithBulbul({ text: "Hello" });
+  assert.equal(noKeyTts.ok, false);
+  assert.equal(noKeyTts.fallback, "browser-speech");
+
+  const mockTtsOk = async () => ({
+    ok: true,
+    status: 200,
+    async text() {
+      return JSON.stringify({ request_id: "req_1", audios: [sampleBase64] });
+    }
+  });
+  const ttsOk = await synthesizeWithBulbul(
+    { text: "Ready to fill.", apiKey: "test-voice-key", retryDelayMs: 0 },
+    mockTtsOk
+  );
+  assert.equal(ttsOk.ok, true);
+  assert.equal(ttsOk.model, SARVAM_TTS_MODEL);
+  assert.equal(ttsOk.audioBase64, sampleBase64);
+  assert.equal(ttsOk.audioDataUrl, `data:audio/wav;base64,${sampleBase64}`);
+
+  const ttsFail = await synthesizeWithBulbul(
+    { text: "Ready to fill.", apiKey: "sk_dummy_secret_value_98765", retryDelayMs: 0 },
+    mockVoiceFail
+  );
+  assert.equal(ttsFail.ok, false);
+  assert.equal(ttsFail.fallback, "browser-speech");
+  assert.match(ttsFail.error, /401/);
+  assert.doesNotMatch(ttsFail.error, /sk_dummy_secret_value_98765/);
+});
+
+test("matcher.js parses natural spoken Saaras gap instructions alongside key-value notes", () => {
+  const plan = buildLocalPreviewPlan({
+    fields: [
+      { id: "pd_0", tag: "input", type: "text", label: "City", placeholder: "" },
+      { id: "pd_1", tag: "textarea", type: "textarea", label: "Reason for Leave", placeholder: "" }
+    ],
+    profileVault: "",
+    gapInstruction: "My city is Hyderabad and reason is attending Sarvam hackathon"
+  });
+  assert.equal(plan.filled.length, 2);
+  assert.equal(plan.filled[0].value, "Hyderabad");
+  assert.equal(plan.filled[1].value, "attending Sarvam hackathon");
+});
+
+test("popup.html and popup.css implement editorial palette, skippable onboarding, + vault, and wired Sarvam voice controls", () => {
   const html = fs.readFileSync(path.join(extDir, "popup.html"), "utf8");
   const css = fs.readFileSync(path.join(extDir, "popup.css"), "utf8");
 
@@ -387,5 +668,7 @@ test("popup.html and popup.css implement editorial palette, skippable onboarding
   assert.match(html, /Test Connection/);
   assert.match(html, /Missing fields/);
   assert.match(html, /Approve &amp; Fill/);
-  assert.match(html, /Voice: Bulbul \/ Saaras \(Unwired\)/);
+  assert.match(html, /Fill \+ Copy Fallback/);
+  assert.match(html, /Voice Input \(Saaras\)/);
+  assert.match(html, /Voice Readback \(Bulbul\)/);
 });
