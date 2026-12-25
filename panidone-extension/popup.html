@@ -86,13 +86,26 @@
 
           <p id="scanStatus" class="feedback" role="status" aria-live="polite"></p>
 
+          <div id="missingSummary" class="missing-summary hidden" aria-live="polite">
+            <div class="missing-head">
+              <strong>Missing fields</strong>
+              <span id="missingCountBadge" class="count-chip">0 left</span>
+            </div>
+            <p id="missingText" class="missing-text"></p>
+          </div>
+
           <ul id="fieldList" class="field-list" aria-label="Scanned and proposed form fields">
             <li class="empty-state">Open any webpage form and click <strong>Scan Page</strong>.</li>
           </ul>
 
-          <button id="approveFillBtn" type="button" class="btn btn-primary" disabled>
-            Approve &amp; Fill
-          </button>
+          <div class="row-actions">
+            <button id="approveFillBtn" type="button" class="btn btn-primary" disabled>
+              Approve &amp; Fill
+            </button>
+            <button id="undoFillBtn" type="button" class="btn btn-ghost btn-sm" disabled>
+              Undo Fill
+            </button>
+          </div>
         </section>
 
         <details class="card settings-card">

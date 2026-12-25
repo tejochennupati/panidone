@@ -1,6 +1,6 @@
 /**
  * Strict JSON system prompt and payload/response helpers for Sarvam `sarvam-105b`.
- * Day 1 defines and tests the contract; Day 2 wires the live API call.
+ * Day 1 defines and validates the contract; Day 2 wires the live API call.
  */
 export const SYSTEM_PROMPT = `
 You are PaniDone, a form-filling AI agent.
@@ -48,6 +48,11 @@ export function buildSarvamMappingPayload({ fields, profileVault, userInstructio
   });
 }
 
+function clampConfidence(val) {
+  if (typeof val !== "number" || Number.isNaN(val)) return 0.8;
+  return Math.max(0, Math.min(1, val));
+}
+
 /**
  * Parses and validates the strict JSON response returned by sarvam-105b.
  * Strips optional markdown code fences before parsing.
@@ -66,29 +71,41 @@ export function parseMappingResponse(rawText) {
     .trim();
 
   const parsed = JSON.parse(cleaned);
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Model response must be a JSON object.");
   }
 
-  const filled = Array.isArray(parsed.filled)
-    ? parsed.filled
-        .filter((item) => item && typeof item.id === "string" && item.value != null)
-        .map((item) => ({
-          id: item.id,
-          value: String(item.value),
-          confidence: typeof item.confidence === "number" ? item.confidence : 0.8
-        }))
-    : [];
+  if (!Array.isArray(parsed.filled) || !Array.isArray(parsed.missing)) {
+    throw new Error('Model response must include "filled" and "missing" arrays.');
+  }
 
-  const missing = Array.isArray(parsed.missing)
-    ? parsed.missing
-        .filter((item) => item && typeof item.id === "string")
-        .map((item) => ({
-          id: item.id,
-          label: String(item.label ?? item.id),
-          question: String(item.question ?? `Please provide ${item.label ?? item.id}.`)
-        }))
-    : [];
+  const seenFilledIds = new Set();
+  const filled = [];
+  for (const item of parsed.filled) {
+    if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id.trim()) continue;
+    if (item.value == null) continue;
+    if (seenFilledIds.has(item.id)) continue;
+    seenFilledIds.add(item.id);
+    filled.push({
+      id: item.id.trim(),
+      value: String(item.value),
+      confidence: clampConfidence(item.confidence)
+    });
+  }
+
+  const seenMissingIds = new Set();
+  const missing = [];
+  for (const item of parsed.missing) {
+    if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id.trim()) continue;
+    if (seenMissingIds.has(item.id) || seenFilledIds.has(item.id)) continue;
+    seenMissingIds.add(item.id);
+    const label = String(item.label ?? item.id).trim() || item.id.trim();
+    missing.push({
+      id: item.id.trim(),
+      label,
+      question: String(item.question ?? `Please provide ${label}.`).trim()
+    });
+  }
 
   const voice_summary =
     typeof parsed.voice_summary === "string" && parsed.voice_summary.trim()

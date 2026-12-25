@@ -28,8 +28,12 @@ const els = {
   gapInput: document.getElementById("gapInput"),
   previewBtn: document.getElementById("previewBtn"),
   approveFillBtn: document.getElementById("approveFillBtn"),
+  undoFillBtn: document.getElementById("undoFillBtn"),
   fieldCountBadge: document.getElementById("fieldCountBadge"),
   scanStatus: document.getElementById("scanStatus"),
+  missingSummary: document.getElementById("missingSummary"),
+  missingCountBadge: document.getElementById("missingCountBadge"),
+  missingText: document.getElementById("missingText"),
   fieldList: document.getElementById("fieldList"),
   keyBadge: document.getElementById("keyBadge"),
   apiKeyInput: document.getElementById("apiKeyInput"),
@@ -57,6 +61,32 @@ function updateConfigBadge(savedKey, savedProxy) {
   els.keyBadge.className = `status-pill ${hasConfig ? "status-ready" : "status-muted"}`;
 }
 
+function updateMissingSummary() {
+  if (scannedFields.length === 0) {
+    els.missingSummary.classList.add("hidden");
+    els.missingText.textContent = "";
+    els.missingCountBadge.textContent = "0 left";
+    return;
+  }
+
+  const filledIds = new Set(previewItems.map((item) => item.id));
+  const missingFields = scannedFields.filter((f) => !filledIds.has(f.id));
+
+  if (missingFields.length === 0) {
+    els.missingSummary.classList.add("hidden");
+    els.missingText.textContent = "";
+    els.missingCountBadge.textContent = "0 left";
+    return;
+  }
+
+  els.missingSummary.classList.remove("hidden");
+  els.missingCountBadge.textContent = `${missingFields.length} left`;
+  const labels = missingFields.map((f) => f.label || f.id);
+  const previewLabels = labels.slice(0, 4).join(", ");
+  const extra = labels.length > 4 ? ` (+${labels.length - 4} more)` : "";
+  els.missingText.textContent = `Still needed: ${previewLabels}${extra}. Add in Gap-Fill Note or type below.`;
+}
+
 function renderFields(fields, currentPlan = []) {
   const planById = new Map(currentPlan.map((item) => [item.id, item]));
   els.fieldCountBadge.textContent = `${fields.length} ${fields.length === 1 ? "field" : "fields"}`;
@@ -67,6 +97,7 @@ function renderFields(fields, currentPlan = []) {
     empty.className = "empty-state";
     empty.textContent = "No visible, non-sensitive editable fields detected on this page.";
     els.fieldList.appendChild(empty);
+    updateMissingSummary();
     return;
   }
 
@@ -104,6 +135,8 @@ function renderFields(fields, currentPlan = []) {
     li.appendChild(previewInput);
     els.fieldList.appendChild(li);
   }
+
+  updateMissingSummary();
 }
 
 function syncPreviewFromInputs() {
@@ -120,6 +153,7 @@ function syncPreviewFromInputs() {
   }
   previewItems = updated;
   els.approveFillBtn.disabled = previewItems.length === 0;
+  updateMissingSummary();
 }
 
 async function getActiveTab() {
@@ -191,6 +225,7 @@ async function handleScanPage() {
   setFeedback(els.scanStatus, "Scanning active page...");
   previewItems = [];
   els.approveFillBtn.disabled = true;
+  els.undoFillBtn.disabled = true;
 
   try {
     const tab = await getActiveTab();
@@ -209,6 +244,7 @@ async function handleScanPage() {
   } catch (err) {
     scannedFields = [];
     els.previewBtn.disabled = true;
+    renderFields([]);
     setFeedback(els.scanStatus, err?.message || "Could not scan this page.", "err");
   }
 }
@@ -236,7 +272,7 @@ async function handlePreviewMatches() {
       els.scanStatus,
       previewItems.length > 0
         ? `${plan.voice_summary} Highlighted Amber on page — review and click Approve & Fill.`
-        : "No automatic Vault matches. Type values directly above, then click Approve & Fill.",
+        : "No automatic Vault matches. Type values below or in Gap-Fill Note.",
       previewItems.length > 0 ? "ok" : "warn"
     );
   } catch (err) {
@@ -255,6 +291,7 @@ async function handleApproveAndFill() {
     const tab = await getActiveTab();
     const res = await sendMessageToTab(tab.id, { type: "PD_APPLY", filled: previewItems });
     const applied = Number(res?.applied || 0);
+    els.undoFillBtn.disabled = applied === 0;
     setFeedback(
       els.scanStatus,
       `Applied ${applied} field(s) (highlighted Green). Review and click Submit yourself.`,
@@ -265,12 +302,31 @@ async function handleApproveAndFill() {
   }
 }
 
+async function handleUndoFill() {
+  try {
+    const tab = await getActiveTab();
+    const res = await sendMessageToTab(tab.id, { type: "PD_UNDO" });
+    const undone = Number(res?.undone || 0);
+    els.undoFillBtn.disabled = true;
+    setFeedback(
+      els.scanStatus,
+      undone > 0
+        ? `Reverted ${undone} field(s) back to Amber preview state.`
+        : "No applied changes to undo.",
+      "warn"
+    );
+  } catch (err) {
+    setFeedback(els.scanStatus, err?.message || "Could not undo changes on this tab.", "err");
+  }
+}
+
 async function handleClearHighlights() {
   try {
     const tab = await getActiveTab();
     await sendMessageToTab(tab.id, { type: "PD_CLEAR_HIGHLIGHTS" });
     previewItems = [];
     els.approveFillBtn.disabled = true;
+    els.undoFillBtn.disabled = true;
     renderFields(scannedFields);
     setFeedback(els.scanStatus, "Cleared page highlights.");
   } catch (err) {
@@ -284,6 +340,11 @@ async function handleSaveSettings() {
 
   if (!key && !proxyUrl) {
     setFeedback(els.keyStatus, "Enter a Sarvam API key or Proxy URL, or click Clear.", "warn");
+    return;
+  }
+
+  if (proxyUrl && !/^https?:\/\//i.test(proxyUrl)) {
+    setFeedback(els.keyStatus, "Proxy URL must start with http:// or https://.", "err");
     return;
   }
 
@@ -315,6 +376,7 @@ els.loadExampleBtn.addEventListener("click", handleResetExample);
 els.scanPageBtn.addEventListener("click", handleScanPage);
 els.previewBtn.addEventListener("click", handlePreviewMatches);
 els.approveFillBtn.addEventListener("click", handleApproveAndFill);
+els.undoFillBtn.addEventListener("click", handleUndoFill);
 els.clearHighlightsBtn.addEventListener("click", handleClearHighlights);
 els.saveKeyBtn.addEventListener("click", handleSaveSettings);
 els.clearKeyBtn.addEventListener("click", handleClearSettings);

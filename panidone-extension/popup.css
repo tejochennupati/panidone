@@ -285,6 +285,34 @@ input:focus {
   color: var(--danger);
 }
 
+.missing-summary {
+  background: var(--amber-soft);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.missing-summary.hidden {
+  display: none;
+}
+
+.missing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: #fde68a;
+}
+
+.missing-text {
+  margin: 0;
+  font-size: 11.5px;
+  color: #fef3c7;
+}
+
 .field-list {
   list-style: none;
   margin: 0;
