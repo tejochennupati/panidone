@@ -24,6 +24,18 @@ env/
 *.key
 *.log
 
+# Video, audio & rendered media exports (NEVER commit YouTube/demo binaries)
+*.mp4
+*.webm
+*.mov
+*.mkv
+*.avi
+*.mp3
+*.wav
+*.m4a
+*.mp5
+*.gif
+
 # OS & editor junk files
 .DS_Store
 .AppleDouble
