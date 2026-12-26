@@ -9,8 +9,12 @@ export const SENSITIVE_PATTERN =
 const NON_PERSONAL_NAME_PATTERN =
   /\b(?:company|org(?:anization)?|employer|business|firm|startup|project|domain|team|user|account|bank|college|school|university|institute|product|app|repo(?:sitory)?|file|event|track|city|street|emergency|father(?:'s|s)?|mother(?:'s|s)?|parent(?:'s|s)?|spouse(?:'s|s)?|guardian(?:'s|s)?)\s*name\b|\bname\s+of\s+(?:the\s+)?(?:company|org(?:anization)?|project|school|college|university|institute|team|business|firm|startup|bank)\b/i;
 
+export function isNonPersonalNameHint(hint) {
+  return NON_PERSONAL_NAME_PATTERN.test(String(hint || ""));
+}
+
 function isPersonalNameHint(hint) {
-  if (NON_PERSONAL_NAME_PATTERN.test(hint)) {
+  if (isNonPersonalNameHint(hint)) {
     return false;
   }
   return /\b(full\s*name|your\s*name|applicant\s*name|student\s*name|candidate\s*name|name)\b/i.test(hint);
@@ -61,7 +65,11 @@ export function parseVaultFacts(vaultText) {
     else if (/^(role|title|headline|occupation)$/.test(rawKey)) facts.role = rawVal;
     else if (/^(bio|about|summary)$/.test(rawKey)) facts.bio = rawVal;
     else if (/^(links?|url|website|portfolio|github|linkedin)$/.test(rawKey)) facts.links = rawVal;
-    else if (/^(city|location|address|hometown)$/.test(rawKey)) facts.location = rawVal;
+    else if (/^(city|location|hometown)$/.test(rawKey)) facts.location = rawVal;
+    else if (/^(address|street(\s*address)?)$/.test(rawKey)) facts.address = rawVal;
+    else if (/^(zip|postal(\s*code)?|pin\s*code)$/.test(rawKey)) facts.zip = rawVal;
+    else if (/^country$/.test(rawKey)) facts.country = rawVal;
+    else if (/^(company|organization|employer)$/.test(rawKey)) facts.company = rawVal;
     else if (/^(education|college|university|degree)$/.test(rawKey)) facts.education = rawVal;
     else if (/^(dob|date\s*of\s*birth)$/.test(rawKey)) facts.dob = rawVal;
   }
@@ -79,13 +87,13 @@ export function parseVaultFacts(vaultText) {
   }
 
   if (!facts.name) {
-    const nameMatch = text.match(/(?:my name is|name\s*[:\-])\s*([A-Za-z][A-Za-z .'-]{1,50}?)(?=[.,;\n|]|$)/i);
+    const nameMatch = text.match(/(?:my name is|naa name|name\s*[:\-])\s*([A-Za-z][A-Za-z .'-]{1,50}?)(?=[.,;\n|]|$)/i);
     if (nameMatch) facts.name = nameMatch[1].trim();
   }
 
   if (!facts.location) {
     const locMatch = text.match(
-      /(?:i am from|from|city|location|address)\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9 ,.'-]{2,70}?)(?=[.\n|]|$)/i
+      /(?:i am from|i live in|city|location|hometown)\s*[:\-]\s*([A-Za-z0-9][A-Za-z0-9 ,.'-]{2,70}?)(?=[.\n|]|$)/i
     );
     if (locMatch) facts.location = locMatch[1].trim();
   }
@@ -108,8 +116,11 @@ export function parseGapNotes(gapText) {
   const pairs = [];
   const seen = new Set();
 
-  for (const segment of rawNote.split(/\n|;|(?:\band\b)/i)) {
-    const line = segment.trim();
+  for (const segment of rawNote.split(/\n|;|(?:\band\b)|(?:\binka\b)/i)) {
+    const line = segment
+      .trim()
+      .replace(/^(?:hey|hi|hello|okay|ok|pandu|panidone)[,:\s]+/i, "")
+      .trim();
     if (!line) continue;
 
     let key = "";
@@ -119,12 +130,32 @@ export function parseGapNotes(gapText) {
       key = line.slice(0, colonIdx).trim().toLowerCase();
       value = line.slice(colonIdx + 1).trim();
     } else {
-      const spokenMatch = line.match(
-        /^(?:my\s+)?([a-z][a-z\s]{1,24}?)\s+(?:is|are)\s+(.+)$/i
+      const tenglishMatch = line.match(
+        /^(?:naa|my)\s+(full\s*name|name|e-?mail|phone|mobile|city|town|location|address|college|university|company|role|bio|reason|note|country|zip|branch)\s+(?:is|are|vachesi|ante)?\s*(.+)$/i
       );
-      if (spokenMatch) {
-        key = spokenMatch[1].trim().toLowerCase();
-        value = spokenMatch[2].trim();
+      const loMatch = !tenglishMatch
+        ? line.match(
+            /^(full\s*name|name|e-?mail|phone|mobile|city|town|location|address|college|university|company|role|bio|reason|note|country|zip|branch)\s+lo\s+(.+)$/i
+          )
+        : null;
+      const isMatch =
+        !tenglishMatch && !loMatch
+          ? line.match(/^(?:my\s+)?([a-z][a-z\s]{1,24}?)\s+(?:is|are)\s+(.+)$/i)
+          : null;
+      const bareFieldMatch =
+        !tenglishMatch && !loMatch && !isMatch
+          ? line.match(
+              /^(full\s*name|name|e-?mail|phone|mobile|city|town|location|address|college|university|company|role|bio|reason|note|country|zip|branch)\s+(.+)$/i
+            )
+          : null;
+      const match = tenglishMatch || loMatch || isMatch || bareFieldMatch;
+      if (match) {
+        key = match[1].trim().toLowerCase();
+        value = match[2]
+          .trim()
+          .replace(/\s+(?:ani\s+pettu|pettu|pettandi)$/i, "")
+          .replace(/[.,!?]+$/, "")
+          .trim();
       }
     }
 
@@ -140,11 +171,176 @@ export function parseGapNotes(gapText) {
   return { pairs, rawNote };
 }
 
+export function detectUserTone(text) {
+  const raw = String(text || "");
+  if (/\b(tired|exhausted|sleepy|drained|burnout|long day|headache|fever|sick|ugh|too long|nidra|alasi)\b/i.test(raw)) {
+    return "tired";
+  }
+  if (/\b(stressed|anxious|worried|overwhelmed|stuck|confused|frustrated|annoying|hate forms|urgent|deadline|panic|tension)\b/i.test(raw)) {
+    return "stressed";
+  }
+  if (/\b(quick|quickly|fast|hurry|asap|right now|jaldi|tvaraga|short on time)\b/i.test(raw)) {
+    return "rushed";
+  }
+  if (/\b(thanks|thank you|awesome|great|nice|cool|love|super|bagundi)\b/i.test(raw)) {
+    return "happy";
+  }
+  return "casual";
+}
+
+export function detectUserLanguage(text) {
+  const raw = String(text || "");
+  if (/[\u0C00-\u0C7F]/.test(raw)) {
+    return "te";
+  }
+  if (/\b(nenu|naaku|chesey|chey|aipoindi|bagundi|sari|inkaa|kaavali|konchem|tvaraga|vaddhu|okati|padaku)\b/i.test(raw)) {
+    return "tenglish";
+  }
+  return "en";
+}
+
+const PET_PREFIX_VIBE = {
+  panda: { ready: "Anni set chesanu — okasari chusi approve cheyana?" },
+  dog: { ready: "Super! Anni ready — okka click tho Approve nokkey!" },
+  cat: { ready: "Calm ga set chesanu — chusi approve cheyana?" },
+  bear: { ready: "Anni ready ga unnayi — okasari chusi approve chesey." }
+};
+
 /**
- * Builds a deterministic preview plan (`filled`, `missing`, `voice_summary`) from local Vault data.
- * @param {{ fields: Array<object>, profileVault: string, gapInstruction?: string }} params
+ * Builds a warm, casual 1-sentence companion reply + mood from page situation, voice tone, language, and pet vibe.
  */
-export function buildLocalPreviewPlan({ fields, profileVault, gapInstruction = "" }) {
+export function buildAdaptiveCompanionReply({
+  pet = "panda",
+  fieldsCount = 0,
+  filled = [],
+  filledCount = 0,
+  missing = [],
+  situation = "",
+  userText = ""
+} = {}) {
+  const tone = detectUserTone(userText);
+  const lang = detectUserLanguage(userText);
+  const safePet = ["panda", "dog", "cat", "bear"].includes(pet) ? pet : "panda";
+  const missingList = Array.isArray(missing) ? missing : [];
+  const filledList = Array.isArray(filled) ? filled : [];
+  const effectiveFilledCount = filledCount || filledList.length;
+
+  if (situation === "undo") {
+    return {
+      companionMood: "reassuring",
+      companionLine: "Venakki teesesa."
+    };
+  }
+
+  if (situation === "error") {
+    return {
+      companionMood: "reassuring",
+      companionLine: "Chinna hiccup vachindi, local ga ready chesanu."
+    };
+  }
+
+  if (situation === "applied") {
+    return {
+      companionMood: "happy",
+      companionLine: "Done! Set chesesa, okasari chudu."
+    };
+  }
+
+  if (tone === "tired" || tone === "stressed" || (fieldsCount >= 6 && effectiveFilledCount > 0)) {
+    return {
+      companionMood: "reassuring",
+      companionLine:
+        lang === "en" && (tone === "tired" || tone === "stressed")
+          ? "Okay, okay, take it easy—I lined everything up for you, just give it a quick look."
+          : "Cool ga undu, anni ready chesanu — okasari chusi ok cheppu."
+    };
+  }
+
+  if (tone === "rushed") {
+    return {
+      companionMood: "focused",
+      companionLine:
+        lang === "en"
+          ? "Got it! Ready to go—one click to fill."
+          : "Ready ga undi! Okka click tho fill chesey."
+    };
+  }
+
+  if (effectiveFilledCount === 1 && filledList[0]?.label && filledList[0]?.value) {
+    const first = filledList[0];
+    const shortVal = String(first.value).trim().slice(0, 28);
+    return {
+      companionMood: safePet === "dog" ? "playful" : "cozy",
+      companionLine: `${first.label} lo ${shortVal} ani pettanu, idi ok na? Approve cheyana?`
+    };
+  }
+
+  if (effectiveFilledCount > 1 && filledList[0]?.label && filledList[0]?.value) {
+    const first = filledList[0];
+    const shortVal = String(first.value).trim().slice(0, 22);
+    return {
+      companionMood: safePet === "dog" ? "playful" : "cozy",
+      companionLine: `${first.label} lo ${shortVal} ani inka ${effectiveFilledCount - 1} fields pettanu, idi ok na? Approve cheyana?`
+    };
+  }
+
+  if (missingList.length > 0 && effectiveFilledCount > 0) {
+    const firstMissing = missingList[0]?.label || "missing detail";
+    return {
+      companionMood: "cozy",
+      companionLine: `${effectiveFilledCount} fill ki ready, ${firstMissing} okkati cheppu.`
+    };
+  }
+
+  if (effectiveFilledCount === 0 && fieldsCount > 0) {
+    return {
+      companionMood: "reassuring",
+      companionLine: "Ee form lo em fill cheyalo cheppu, nenu ready chesta."
+    };
+  }
+
+  if (tone === "happy") {
+    return {
+      companionMood: "happy",
+      companionLine: "Super! Chusi ok aithe Approve nokkey."
+    };
+  }
+
+  return {
+    companionMood: safePet === "dog" ? "playful" : "cozy",
+    companionLine: PET_PREFIX_VIBE[safePet].ready
+  };
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchesPairKeyToField(pairKey, label, placeholder, hint) {
+  const cleanKey = String(pairKey || "").trim().toLowerCase();
+  if (!cleanKey) return false;
+  if (cleanKey === "name") {
+    return isPersonalNameHint(hint);
+  }
+  const target = `${label} ${placeholder}`.toLowerCase();
+  const keyWords = cleanKey.split(/\s+/).filter((w) => w.length >= 3);
+  if (keyWords.length === 0) {
+    return new RegExp(`\\b${escapeRegExp(cleanKey)}\\b`, "i").test(target);
+  }
+  return keyWords.every((w) => new RegExp(`\\b${escapeRegExp(w)}\\b`, "i").test(target));
+}
+
+/**
+ * Builds a deterministic preview plan (`filled`, `missing`, `voice_summary`, `companionMood`, `companionLine`) from local Vault data.
+ * @param {{ fields: Array<object>, profileVault: string, gapInstruction?: string, pet?: string, situation?: string }} params
+ */
+export function buildLocalPreviewPlan({
+  fields,
+  profileVault,
+  gapInstruction = "",
+  pet = "panda",
+  situation = ""
+}) {
   const safeFields = Array.isArray(fields) ? fields : [];
   const facts = parseVaultFacts(profileVault);
   const { pairs, rawNote } = parseGapNotes(gapInstruction);
@@ -164,7 +360,7 @@ export function buildLocalPreviewPlan({ fields, profileVault, gapInstruction = "
     let source = "vault";
 
     for (const pair of pairs) {
-      if (hint.includes(pair.key) || pair.key.split(/\s+/).every((w) => w.length > 2 && hint.includes(w))) {
+      if (matchesPairKeyToField(pair.key, label, field.placeholder || "", hint)) {
         matchedValue = pair.value;
         source = "gap";
         break;
@@ -182,8 +378,16 @@ export function buildLocalPreviewPlan({ fields, profileVault, gapInstruction = "
         matchedValue = facts.role || null;
       } else if (field.type === "url" || /\b(website|portfolio|github|linkedin|link|url)\b/i.test(hint)) {
         matchedValue = facts.links || null;
-      } else if (/\b(city|location|hometown|address|place)\b/i.test(hint)) {
+      } else if (/\b(city|location|hometown)\b/i.test(hint)) {
         matchedValue = facts.location || null;
+      } else if (/\b(address|street)\b/i.test(hint)) {
+        matchedValue = facts.address || null;
+      } else if (/\b(zip|postal|pin\s*code)\b/i.test(hint)) {
+        matchedValue = facts.zip || null;
+      } else if (/\b(country)\b/i.test(hint)) {
+        matchedValue = facts.country || null;
+      } else if (/\b(company|organization|employer)\b/i.test(hint)) {
+        matchedValue = facts.company || null;
       } else if (/\b(education|college|university|institute|course|branch|degree|qualification)\b/i.test(hint)) {
         matchedValue = facts.education || null;
       } else if (field.type === "date" || /\b(dob|date\s*of\s*birth|birth\s*date)\b/i.test(hint)) {
@@ -195,6 +399,7 @@ export function buildLocalPreviewPlan({ fields, profileVault, gapInstruction = "
         matchedValue = facts.bio || null;
       } else if (
         (field.tag === "textarea" || field.tag === "contenteditable") &&
+        pairs.length === 0 &&
         rawNote &&
         !isSensitiveText(rawNote) &&
         /\b(reason|message|note|description|details|purpose|cover|letter|summary|why)\b/i.test(hint)
@@ -240,9 +445,22 @@ export function buildLocalPreviewPlan({ fields, profileVault, gapInstruction = "
     }
   }
 
+  const adaptive = buildAdaptiveCompanionReply({
+    pet,
+    fieldsCount: safeFields.length,
+    filled,
+    filledCount: filled.length,
+    missing,
+    situation,
+    userText: gapInstruction
+  });
+
   return {
     filled,
+    fills: filled,
     missing,
-    voice_summary: `Prepared ${filled.length} field(s); ${missing.length} remaining.`
+    voice_summary: `Prepared ${filled.length} field(s); ${missing.length} remaining.`,
+    companionMood: adaptive.companionMood,
+    companionLine: adaptive.companionLine
   };
 }

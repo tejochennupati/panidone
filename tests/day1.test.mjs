@@ -13,7 +13,9 @@ import {
 import {
   isSensitiveText,
   vaultEntriesToText,
-  buildLocalPreviewPlan
+  buildLocalPreviewPlan,
+  detectUserTone,
+  buildAdaptiveCompanionReply
 } from "../panidone-extension/matcher.js";
 import {
   SARVAM_CHAT_ENDPOINT,
@@ -165,6 +167,13 @@ test("prompts.js validates strict JSON schema, deduplicates IDs, and clamps conf
   assert.equal(parsed.missing.length, 1);
   assert.equal(parsed.missing[0].id, "pd_1");
   assert.match(parsed.missing[0].reason, /Not available/i);
+
+  // Handles prose/reasoning with `{id}` braces before the real JSON payload
+  const proseWrapped = parseMappingResponse(
+    'We need to map {id} carefully for Name.\n{"filled":[{"id":"pd_0","value":"Tejoverdhan","confidence":0.94}],"missing":[],"voice_summary":"1 ready.","companionMood":"cozy","companionLine":"Name lo Tejoverdhan ani pettanu — approve cheyana?"}'
+  );
+  assert.equal(proseWrapped.filled[0].value, "Tejoverdhan");
+  assert.equal(proseWrapped.companionLine, "Name lo Tejoverdhan ani pettanu — approve cheyana?");
 
   assert.throws(() => parseMappingResponse(""), /Empty mapping response/);
   assert.throws(() => parseMappingResponse("{invalid-json"), SyntaxError);
@@ -671,4 +680,290 @@ test("popup.html and popup.css implement editorial palette, skippable onboarding
   assert.match(html, /Fill \+ Copy Fallback/);
   assert.match(html, /Voice Input \(Saaras\)/);
   assert.match(html, /Voice Readback \(Bulbul\)/);
+  assert.match(html, /Floating Companion \(Mode 1\)/);
+  assert.match(html, /Show Companion on Page/);
+  assert.match(html, /data-pet-pick="panda"/);
+  assert.match(html, /data-pet-setting="bear"/);
+});
+
+test("prompts.js and matcher.js validate companionMood/companionLine and adapt to user tone & situation", () => {
+  const parsed = parseMappingResponse(
+    JSON.stringify({
+      filled: [{ id: "pd_0", value: "Surya", confidence: 0.95 }],
+      missing: [],
+      voice_summary: "1 ready.",
+      companionMood: "reassuring",
+      companionLine: "Okay, take it easy—I lined everything up for you."
+    })
+  );
+  assert.equal(parsed.companionMood, "reassuring");
+  assert.equal(parsed.companionLine, "Okay, take it easy—I lined everything up for you.");
+
+  // Invalid or missing companionMood safely defaults to cozy
+  const fallbackMood = parseMappingResponse(
+    JSON.stringify({
+      filled: [],
+      missing: [],
+      voice_summary: "Ready.",
+      companionMood: "robotic-unknown"
+    })
+  );
+  assert.equal(fallbackMood.companionMood, "cozy");
+  assert.equal(fallbackMood.companionLine, "Ready.");
+
+  assert.equal(detectUserTone("I have a fever and feel exhausted"), "tired");
+  assert.equal(detectUserTone("I am stressed and stuck on this urgent form"), "stressed");
+  assert.equal(detectUserTone("Need this done quickly asap"), "rushed");
+
+  const tiredPlan = buildLocalPreviewPlan({
+    fields: [{ id: "pd_0", tag: "input", type: "text", label: "Full Name", placeholder: "" }],
+    profileVault: "Name: Surya",
+    gapInstruction: "I feel so tired and have a fever",
+    pet: "bear"
+  });
+  assert.equal(tiredPlan.companionMood, "reassuring");
+  assert.match(tiredPlan.companionLine, /take it easy/i);
+
+  const rushedReply = buildAdaptiveCompanionReply({
+    pet: "dog",
+    fieldsCount: 2,
+    filledCount: 2,
+    userText: "Do it quickly asap"
+  });
+  assert.equal(rushedReply.companionMood, "focused");
+  assert.match(rushedReply.companionLine, /one click/i);
+
+  const tenglishUndo = buildAdaptiveCompanionReply({
+    situation: "undo",
+    userText: "Nenu chesey malli"
+  });
+  assert.equal(tenglishUndo.companionMood, "reassuring");
+  assert.equal(tenglishUndo.companionLine, "Venakki teesesa.");
+
+  const tenglishPreview = buildAdaptiveCompanionReply({
+    pet: "panda",
+    fieldsCount: 1,
+    filled: [{ label: "Name", value: "Tejoverdhan" }]
+  });
+  assert.equal(tenglishPreview.companionLine, "Name lo Tejoverdhan ani pettanu, idi ok na? Approve cheyana?");
+
+  // Zero cross-field bleed: "naa name Tejoverdhan" fills ONLY Name, never Address/City/Zip/Country/Company/Reason
+  const noBleedPlan = buildLocalPreviewPlan({
+    fields: [
+      { id: "pd_0", tag: "input", type: "text", label: "Full Name", placeholder: "" },
+      { id: "pd_1", tag: "input", type: "text", label: "Address", placeholder: "" },
+      { id: "pd_2", tag: "input", type: "text", label: "City", placeholder: "" },
+      { id: "pd_3", tag: "input", type: "text", label: "Zip Code", placeholder: "" },
+      { id: "pd_4", tag: "input", type: "text", label: "Country", placeholder: "" },
+      { id: "pd_5", tag: "input", type: "text", label: "Company Name", placeholder: "" },
+      { id: "pd_6", tag: "input", type: "text", label: "Father's Name", placeholder: "" },
+      { id: "pd_7", tag: "textarea", type: "textarea", label: "Reason / Note", placeholder: "" }
+    ],
+    profileVault: "Bio: Building voice agents from scratch",
+    gapInstruction: "naa name Tejoverdhan",
+    pet: "panda"
+  });
+  assert.equal(noBleedPlan.filled.length, 1);
+  assert.deepEqual(noBleedPlan.filled[0], {
+    id: "pd_0",
+    label: "Full Name",
+    value: "Tejoverdhan",
+    confidence: 0.95,
+    source: "gap"
+  });
+  assert.equal(noBleedPlan.missing.length, 7);
+
+  const teluguTtsReq = buildSarvamTtsRequest({
+    text: "అన్నీ సిద్ధంగా ఉన్నాయి!",
+    apiKey: "test-voice-key"
+  });
+  assert.equal(teluguTtsReq.body.target_language_code, "te-IN");
+});
+
+function createMockShadowDomDoc(formElements = []) {
+  const makeNode = (tag) => {
+    const listeners = new Map();
+    const attrs = new Map();
+    const classSet = new Set();
+    let shadowRoot = null;
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      id: "",
+      type: "",
+      value: "",
+      _textContent: "",
+      title: "",
+      disabled: false,
+      children: [],
+      style: { cssText: "", display: "" },
+      dataset: {},
+      classList: {
+        add: (...cls) => cls.forEach((c) => classSet.add(c)),
+        remove: (...cls) => cls.forEach((c) => classSet.delete(c)),
+        toggle: (c, force) => {
+          const next = typeof force === "boolean" ? force : !classSet.has(c);
+          if (next) classSet.add(c);
+          else classSet.delete(c);
+        },
+        contains: (c) => classSet.has(c)
+      },
+      set className(val) {
+        classSet.clear();
+        String(val || "")
+          .split(/\s+/)
+          .filter(Boolean)
+          .forEach((c) => classSet.add(c));
+      },
+      get className() {
+        return Array.from(classSet).join(" ");
+      },
+      set innerHTML(val) {
+        node._innerHTML = String(val || "");
+        if (!val) node.children = [];
+      },
+      set textContent(val) {
+        node._textContent = String(val || "");
+        if (!val) node.children = [];
+      },
+      get textContent() {
+        return node._textContent || "";
+      },
+      get innerHTML() {
+        return node._innerHTML || "";
+      },
+      append(...items) {
+        node.children.push(...items);
+      },
+      appendChild(child) {
+        node.children.push(child);
+        return child;
+      },
+      addEventListener(evt, fn) {
+        if (!listeners.has(evt)) listeners.set(evt, []);
+        listeners.get(evt).push(fn);
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      attachShadow({ mode }) {
+        shadowRoot = {
+          mode,
+          children: [],
+          append(...items) {
+            shadowRoot.children.push(...items);
+          }
+        };
+        node.shadowRoot = shadowRoot;
+        return shadowRoot;
+      }
+    };
+    return node;
+  };
+
+  const body = makeNode("body");
+  return {
+    body,
+    createElement: (tag) => makeNode(tag),
+    getElementById: (id) => (body.children.find((c) => c.id === id) || null),
+    querySelector: () => null,
+    querySelectorAll: () => formElements
+  };
+}
+
+test("content.js mounts isolated Shadow DOM companion, switches 4 pets, handles voice sleep and safe voice approve", async () => {
+  assert.deepEqual(contentHelpers.PET_TYPES, ["panda", "dog", "cat", "bear"]);
+  assert.equal(contentHelpers.PET_STATES.length, 7);
+
+  for (const pet of contentHelpers.PET_TYPES) {
+    const idleSvg = contentHelpers.getPetSvgMarkup(pet, "idle");
+    const sleepSvg = contentHelpers.getPetSvgMarkup(pet, "sleeping");
+    assert.match(idleSvg, /<svg/);
+    assert.match(sleepSvg, /Zzz/);
+    assert.match(sleepSvg, /sleeping in Pet House/i);
+  }
+
+  // Voice command parsing checks
+  assert.equal(contentHelpers.parseCompanionVoiceCommand("go to sleep", true).action, "sleep");
+  assert.equal(contentHelpers.parseCompanionVoiceCommand("approve", true).action, "approve");
+  assert.equal(contentHelpers.parseCompanionVoiceCommand("chesey", true).action, "approve");
+  assert.equal(contentHelpers.parseCompanionVoiceCommand("yes", false).action, "plan");
+
+  let formSubmitted = false;
+  const mockNameInput = makeMockElement({ id: "name", type: "text", placeholder: "Name" });
+  mockNameInput.form = {
+    submit() {
+      formSubmitted = true;
+    }
+  };
+  const mockDoc = createMockShadowDomDoc([mockNameInput]);
+  const sentMessages = [];
+  const mockRuntime = {
+    async sendMessage(msg) {
+      sentMessages.push(msg);
+      if (msg.type === "PD_PLAN_FILL") {
+        return {
+          ok: true,
+          source: "local-matcher",
+          plan: {
+            filled: [{ id: "pd_0", value: "Surya" }],
+            missing: [],
+            voice_summary: "1 ready.",
+            companionMood: "reassuring",
+            companionLine: "Okay, take it easy—I lined everything up for you."
+          }
+        };
+      }
+      return { ok: true };
+    }
+  };
+
+  const ctrl = contentHelpers.mountCompanionOverlay(
+    mockDoc,
+    { resolvedPet: "dog", petSleeping: false, companionEnabled: true, voiceReadbackEnabled: false },
+    mockRuntime
+  );
+
+  assert.equal(ctrl.host.id, "panidone-companion-root");
+  assert.match(ctrl.host.style.cssText, /pointer-events:\s*none/i);
+  assert.equal(ctrl.shadow.mode, "open");
+  assert.equal(ctrl.getState().pet, "dog");
+
+  // Switch pet live via prefs
+  ctrl.applyPrefs({ resolvedPet: "cat" });
+  assert.equal(ctrl.getState().pet, "cat");
+
+  // Empty voice transcript never triggers PD_PLAN_FILL loop
+  const beforeEmptyCount = sentMessages.length;
+  await ctrl.handleVoiceCommand("   ", { fromVoice: true });
+  assert.equal(sentMessages.length, beforeEmptyCount);
+
+  // Voice plan -> amber preview + visible Proposed Changes card -> voice approve -> green applied (ZERO form.submit)
+  await ctrl.handleVoiceCommand("I am tired, fill my name");
+  assert.equal(mockNameInput.style.outline, "2px solid #E09F1F");
+  assert.equal(ctrl.getState().petState, "reassuring");
+
+  const stage = ctrl.shadow.children[1];
+  const dock = stage.children[0];
+  const bubble = dock.children[0];
+  const previewBox = bubble.children.find((c) => c.classList.contains("pd-preview-box"));
+  assert.ok(previewBox);
+  assert.equal(previewBox.classList.contains("hidden"), false);
+  assert.equal(previewBox.children[0].textContent, "Proposed Changes (1)");
+  assert.ok(previewBox.children.some((row) => row.children.some((span) => span.textContent === "Surya")));
+
+  await ctrl.handleVoiceCommand("approve");
+  assert.equal(mockNameInput.value, "Surya");
+  assert.equal(mockNameInput.style.outline, "2px solid #2A7B6F");
+  assert.equal(formSubmitted, false);
+  assert.equal(ctrl.getState().petState, "happy");
+
+  // Voice "go to sleep" -> Pet House sleeping state
+  await ctrl.handleVoiceCommand("go to sleep");
+  assert.equal(ctrl.getState().sleeping, true);
+  assert.equal(ctrl.getState().petState, "sleeping");
+  assert.ok(sentMessages.some((m) => m.type === "PD_SET_COMPANION_PREFS" && m.petSleeping === true));
+  ctrl.destroy();
 });

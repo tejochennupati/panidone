@@ -43,6 +43,19 @@
       </nav>
 
       <main id="fillView" class="view" role="tabpanel" aria-labelledby="tabFill">
+        <section id="petOnboardingBar" class="pet-bar hidden" aria-label="Choose your companion pet">
+          <div class="pet-bar-head">
+            <span>Pick a companion</span>
+            <button id="skipPetPickerBtn" type="button" class="btn-link">Skip (Panda)</button>
+          </div>
+          <div class="pet-pills">
+            <button type="button" class="pet-pill" data-pet-pick="panda">🐼 Panda</button>
+            <button type="button" class="pet-pill" data-pet-pick="dog">🐶 Dog</button>
+            <button type="button" class="pet-pill" data-pet-pick="cat">🐱 Cat</button>
+            <button type="button" class="pet-pill" data-pet-pick="bear">🐻 Bear</button>
+          </div>
+        </section>
+
         <section id="onboardingCard" class="card onboarding-card hidden" aria-labelledby="onboardingHeading">
           <div class="card-head">
             <div>
@@ -239,6 +252,37 @@
             </button>
           </div>
           <p id="vaultStatus" class="status-line" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card" aria-labelledby="companionHeading">
+          <div class="card-head">
+            <div>
+              <h2 id="companionHeading">Floating Companion (Mode 1)</h2>
+              <p class="muted">Cute Shadow DOM pet that scans, listens, and naps in its Pet House.</p>
+            </div>
+          </div>
+
+          <div class="pet-pills" role="group" aria-label="Companion Pet">
+            <button type="button" class="pet-pill" data-pet-setting="panda">🐼 Panda</button>
+            <button type="button" class="pet-pill" data-pet-setting="dog">🐶 Dog</button>
+            <button type="button" class="pet-pill" data-pet-setting="cat">🐱 Cat</button>
+            <button type="button" class="pet-pill" data-pet-setting="bear">🐻 Bear</button>
+          </div>
+
+          <div class="voice-bar">
+            <label class="voice-toggle">
+              <input id="companionEnabledToggle" type="checkbox" checked />
+              <span>Show Companion on Page</span>
+            </label>
+            <label class="voice-toggle">
+              <input id="autoGreetToggle" type="checkbox" />
+              <span>Auto-Greet</span>
+            </label>
+            <button id="companionSleepBtn" type="button" class="btn btn-ghost btn-sm">
+              💤 Sleep
+            </button>
+          </div>
+          <p id="companionStatus" class="status-line" role="status" aria-live="polite"></p>
         </section>
 
         <section class="card" aria-labelledby="apiHeading">

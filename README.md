@@ -55,3 +55,10 @@ node --check panidone-extension/popup.js
 node --check panidone-extension/prompts.js
 node --test tests/day1.test.mjs
 ```
+
+---
+
+## License
+
+Copyright (c) 2026 Tejo Vardhan Kanth Chennupati. All Rights Reserved — proprietary software; see [LICENSE](LICENSE).
+

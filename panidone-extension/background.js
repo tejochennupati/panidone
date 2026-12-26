@@ -5,6 +5,11 @@ import {
 } from "./prompts.js";
 import {
   buildLocalPreviewPlan,
+  buildAdaptiveCompanionReply,
+  detectUserTone,
+  isNonPersonalNameHint,
+  parseGapNotes,
+  parseVaultFacts,
   vaultEntriesToText,
   isSensitiveText
 } from "./matcher.js";
@@ -20,12 +25,18 @@ export const DEFAULT_TIMEOUT_MS = 15000;
 export const DEFAULT_MAX_RETRIES = 2;
 export const DEFAULT_RETRY_DELAY_MS = 350;
 
+export const VALID_PETS = ["panda", "dog", "cat", "bear"];
+
 export const STORAGE_KEYS = {
   VAULT_ENTRIES: "vaultEntries",
   ONBOARDING_DISMISSED: "onboardingDismissed",
   API_KEY: "sarvamApiKey",
   PROXY_URL: "sarvamProxyUrl",
-  VOICE_READBACK: "voiceReadbackEnabled"
+  VOICE_READBACK: "voiceReadbackEnabled",
+  SELECTED_PET: "selectedPet",
+  PET_SLEEPING: "petSleeping",
+  COMPANION_ENABLED: "companionEnabled",
+  AUTO_GREET: "autoGreetEnabled"
 };
 
 /**
@@ -73,10 +84,22 @@ export function resolveSarvamTransport({
   };
 }
 
+function extractSafeErrorDetail(json, rawText) {
+  const candidate =
+    json?.error?.message ??
+    json?.detail?.message ??
+    (typeof json?.detail === "string" ? json.detail : "") ??
+    json?.message ??
+    rawText ??
+    "";
+  const cleaned = sanitizeErrorMessage(candidate).replace(/\s+/g, " ").trim();
+  return cleaned && cleaned !== "Request failed." ? cleaned : "";
+}
+
 /**
  * Returns generic, secret-free error messages for upstream HTTP failures.
  */
-function formatSafeApiError(status) {
+function formatSafeApiError(status, detail = "") {
   if (status === 401 || status === 403) {
     return `Sarvam API error (${status}): Authentication failed. Verify your local BYOK key.`;
   }
@@ -86,14 +109,17 @@ function formatSafeApiError(status) {
   if (status >= 500) {
     return `Sarvam API error (${status}): Service temporarily unavailable.`;
   }
-  return `Sarvam API error (${status}): Request rejected.`;
+  return detail
+    ? `Sarvam API error (${status}): ${detail}`
+    : `Sarvam API error (${status}): Request rejected.`;
 }
 
 function sanitizeErrorMessage(message) {
   return String(message || "Request failed.")
     .replace(/\bsk[_-][A-Za-z0-9_-]{6,}\b/gi, "[REDACTED]")
     .replace(/\bBearer\s+[A-Za-z0-9._-]{6,}/gi, "Bearer [REDACTED]")
-    .slice(0, 160);
+    .replace(/\bapi-subscription-key\s*[:=]\s*\S+/gi, "api-subscription-key: [REDACTED]")
+    .slice(0, 180);
 }
 
 function sleep(ms) {
@@ -138,7 +164,9 @@ async function postRequestWithTimeout(
       }
 
       if (!response.ok) {
-        const safeErr = new Error(formatSafeApiError(response.status));
+        const detail = extractSafeErrorDetail(json, text);
+        const safeErr = new Error(formatSafeApiError(response.status, detail));
+        safeErr.nonRetryable = !isRetryableStatus(response.status);
         if (isRetryableStatus(response.status) && attempt < maxRetries) {
           lastError = safeErr;
           if (retryDelayMs > 0) {
@@ -155,8 +183,13 @@ async function postRequestWithTimeout(
         lastError = new Error(`Sarvam API request timed out after ${timeoutMs}ms.`);
       } else {
         lastError = new Error(sanitizeErrorMessage(err?.message));
+        lastError.nonRetryable = Boolean(err?.nonRetryable);
       }
-      if (attempt >= maxRetries || /Authentication failed|Request rejected/i.test(lastError.message)) {
+      if (
+        attempt >= maxRetries ||
+        lastError.nonRetryable ||
+        /Authentication failed|Request rejected|Sarvam API error \(4\d\d\)/i.test(lastError.message)
+      ) {
         throw lastError;
       }
       if (retryDelayMs > 0) {
@@ -174,6 +207,30 @@ function postJsonWithTimeout(url, headers, body, timeoutMs, fetchImpl, retryOpti
   return postRequestWithTimeout(url, headers, JSON.stringify(body), timeoutMs, fetchImpl, retryOptions);
 }
 
+const MIME_EXTENSION_MAP = {
+  "audio/webm": "webm",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/ogg": "ogg",
+  "audio/opus": "ogg",
+  "audio/mp4": "m4a",
+  "audio/m4a": "m4a",
+  "audio/aac": "aac",
+  "audio/flac": "flac"
+};
+
+function normalizeAudioMeta(mimeType = "audio/webm", fileName = "voice-note.webm") {
+  const baseMime = String(mimeType || "audio/webm").split(";")[0].trim().toLowerCase() || "audio/webm";
+  const safeMime = MIME_EXTENSION_MAP[baseMime] ? baseMime : "audio/webm";
+  const ext = MIME_EXTENSION_MAP[safeMime] || "webm";
+  const cleanName = String(fileName || `voice-note.${ext}`).replace(/[^A-Za-z0-9._-]/g, "_");
+  const safeName = cleanName.includes(".") ? cleanName.replace(/\.[^.]+$/, `.${ext}`) : `${cleanName}.${ext}`;
+  return { safeMime, safeName };
+}
+
 /**
  * Decodes a base64 audio string into a Blob for multipart upload to Saaras.
  */
@@ -183,6 +240,9 @@ function base64ToBlob(base64, mimeType = "audio/webm") {
     throw new Error("Audio payload is empty.");
   }
   const binary = atob(clean);
+  if (binary.length === 0) {
+    throw new Error("Audio recording was empty. Speak slightly longer and try again.");
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
@@ -210,11 +270,12 @@ export function buildSarvamSttRequest({
     includeJsonContentType: false
   });
 
-  const blob = base64ToBlob(audioBase64, mimeType);
+  const { safeMime, safeName } = normalizeAudioMeta(mimeType, fileName);
+  const blob = base64ToBlob(audioBase64, safeMime);
   const formData = new FormData();
-  formData.append("file", blob, fileName || "voice-note.webm");
-  formData.append("model", model || SARVAM_STT_MODEL);
-  formData.append("mode", mode || "transcribe");
+  formData.append("file", blob, safeName);
+  formData.append("model", String(model || SARVAM_STT_MODEL).trim());
+  formData.append("mode", String(mode || "transcribe").trim());
 
   return { endpoint, headers, formData, transportMode, model: model || SARVAM_STT_MODEL };
 }
@@ -292,7 +353,7 @@ export async function transcribeWithSaaras(
  */
 export function buildSarvamTtsRequest({
   text = "",
-  targetLanguageCode = "en-IN",
+  targetLanguageCode = "",
   speaker = SARVAM_TTS_SPEAKER,
   model = SARVAM_TTS_MODEL,
   pace = 1.0,
@@ -304,6 +365,10 @@ export function buildSarvamTtsRequest({
     throw new Error("No text provided for Bulbul speech synthesis.");
   }
 
+  const resolvedLang =
+    String(targetLanguageCode || "").trim() ||
+    (/[\u0C00-\u0C7F]/.test(cleanText) ? "te-IN" : "en-IN");
+
   const { endpoint, headers, mode: transportMode } = resolveSarvamTransport({
     apiKey,
     proxyUrl,
@@ -314,7 +379,7 @@ export function buildSarvamTtsRequest({
 
   const body = {
     text: cleanText,
-    target_language_code: targetLanguageCode || "en-IN",
+    target_language_code: resolvedLang,
     speaker: speaker || SARVAM_TTS_SPEAKER,
     model: model || SARVAM_TTS_MODEL,
     pace: Number.isFinite(Number(pace)) ? Number(pace) : 1.0,
@@ -331,7 +396,7 @@ export function buildSarvamTtsRequest({
 export async function synthesizeWithBulbul(
   {
     text = "",
-    targetLanguageCode = "en-IN",
+    targetLanguageCode = "",
     speaker = SARVAM_TTS_SPEAKER,
     model = SARVAM_TTS_MODEL,
     pace = 1.0,
@@ -472,6 +537,8 @@ export async function planFillWithSarvam(
     vaultEntries = [],
     profileVaultText = "",
     gapInstruction = "",
+    pet = "panda",
+    situation = "",
     apiKey = "",
     proxyUrl = "",
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -481,6 +548,9 @@ export async function planFillWithSarvam(
   fetchImpl = fetch
 ) {
   const safeFields = normalizeSafeFields(fields);
+  const safePet = VALID_PETS.includes(pet) ? pet : "panda";
+  const detectedTone = detectUserTone(gapInstruction);
+  const resolvedSituation = situation || (safeFields.length >= 6 ? "long-form" : "standard");
 
   const structuredText = vaultEntriesToText(vaultEntries);
   const combinedVault = [structuredText, String(profileVaultText || "").trim()]
@@ -489,11 +559,13 @@ export async function planFillWithSarvam(
     .trim();
 
   const hasTransport = Boolean(String(apiKey || "").trim() || String(proxyUrl || "").trim());
-  if (!hasTransport) {
+  if (!hasTransport || safeFields.length === 0) {
     const plan = buildLocalPreviewPlan({
       fields: safeFields,
       profileVault: combinedVault,
-      gapInstruction
+      gapInstruction,
+      pet: safePet,
+      situation: resolvedSituation
     });
     return { ok: true, source: "local-matcher", plan };
   }
@@ -503,37 +575,116 @@ export async function planFillWithSarvam(
     const payload = buildSarvamMappingPayload({
       fields: safeFields,
       profileVault: combinedVault,
-      userInstruction: gapInstruction
+      userInstruction: gapInstruction,
+      pet: safePet,
+      situation: resolvedSituation,
+      tone: detectedTone
     });
+
+    const messages = [
+      { role: "system", content: String(SYSTEM_PROMPT).trim() },
+      { role: "user", content: String(payload).trim() }
+    ].filter((m) => m.role && m.content);
 
     const data = await postJsonWithTimeout(
       endpoint,
       headers,
       {
         model: SARVAM_MODEL,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: payload }
-        ],
-        temperature: 0.1,
-        max_tokens: 1200
+        messages,
+        temperature: 0.2,
+        max_tokens: 4096
       },
       timeoutMs,
       fetchImpl,
       { maxRetries, retryDelayMs }
     );
 
-    const rawContent = data?.choices?.[0]?.message?.content;
-    const parsed = parseMappingResponse(rawContent);
+    const message = data?.choices?.[0]?.message || {};
+    let parsed = null;
+    const primaryText = typeof message.content === "string" ? message.content : "";
+    const reasoningText = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
+    try {
+      parsed = parseMappingResponse(primaryText);
+    } catch (primaryErr) {
+      if (reasoningText.trim()) {
+        parsed = parseMappingResponse(reasoningText);
+      } else {
+        throw primaryErr;
+      }
+    }
 
-    // Filter out any IDs that were not part of the safe scanned field list.
+    const localPlan = buildLocalPreviewPlan({
+      fields: safeFields,
+      profileVault: combinedVault,
+      gapInstruction,
+      pet: safePet,
+      situation: resolvedSituation
+    });
+
+    // Filter out any IDs that were not part of the safe scanned field list, low confidence, or cross-field bleed.
     const allowedFieldMap = new Map(safeFields.map((f) => [f.id, f]));
-    const safeFilled = parsed.filled
-      .filter((item) => allowedFieldMap.has(item.id))
+    const { pairs: gapPairs } = parseGapNotes(gapInstruction);
+    const vaultFacts = parseVaultFacts(combinedVault);
+    const cleanGapText = String(gapInstruction || "").trim().toLowerCase();
+    const personalNameVals = new Set(
+      [
+        vaultFacts.name,
+        ...gapPairs.filter((p) => p.key === "name" || p.key === "full name").map((p) => p.value)
+      ]
+        .filter(Boolean)
+        .map((v) => String(v).trim().toLowerCase())
+    );
+
+    const modelFilled = parsed.filled
+      .filter((item) => {
+        if (!allowedFieldMap.has(item.id) || item.confidence < 0.6) return false;
+        const field = allowedFieldMap.get(item.id);
+        const labelHint = `${field?.label || ""} ${field?.placeholder || ""}`.toLowerCase();
+        const valNorm = String(item.value || "").trim().toLowerCase();
+
+        // Prevent raw spoken sentence from bleeding into non-textarea fields.
+        if (
+          field?.tag !== "textarea" &&
+          field?.tag !== "contenteditable" &&
+          gapPairs.length > 0 &&
+          valNorm === cleanGapText
+        ) {
+          return false;
+        }
+        // Prevent personal name from bleeding into Company Name / Father's Name / Project Name unless explicitly stated.
+        if (
+          isNonPersonalNameHint(labelHint) &&
+          personalNameVals.has(valNorm) &&
+          !gapPairs.some((p) => labelHint.includes(p.key) && p.key !== "name")
+        ) {
+          return false;
+        }
+        return true;
+      })
       .map((item) => ({
         ...item,
         label: allowedFieldMap.get(item.id)?.label || item.id
       }));
+
+    if (modelFilled.length === 0 && localPlan.filled.length > 0) {
+      return {
+        ok: true,
+        source: "fallback-local",
+        fallbackReason: "Model returned empty fills; applied local field matcher.",
+        plan: localPlan
+      };
+    }
+
+    // Merge explicit gap/voice matches if the model missed them.
+    const safeFilled = [...modelFilled];
+    const modelFilledIds = new Set(safeFilled.map((i) => i.id));
+    for (const localItem of localPlan.filled) {
+      if (localItem.source === "gap" && !modelFilledIds.has(localItem.id)) {
+        safeFilled.push(localItem);
+        modelFilledIds.add(localItem.id);
+      }
+    }
 
     const filledIds = new Set(safeFilled.map((i) => i.id));
     const safeMissing = safeFields
@@ -548,20 +699,38 @@ export async function planFillWithSarvam(
         };
       });
 
+    const fallbackAdaptive = buildAdaptiveCompanionReply({
+      pet: safePet,
+      fieldsCount: safeFields.length,
+      filled: safeFilled,
+      filledCount: safeFilled.length,
+      missing: safeMissing,
+      situation: resolvedSituation,
+      userText: gapInstruction
+    });
+
+    const hasCustomLine =
+      parsed.companionLine && parsed.companionLine !== parsed.voice_summary;
+
     return {
       ok: true,
       source: mode === "proxy" ? "sarvam-105b-proxy" : "sarvam-105b",
       plan: {
         filled: safeFilled,
+        fills: safeFilled,
         missing: safeMissing,
-        voice_summary: parsed.voice_summary
+        voice_summary: parsed.voice_summary,
+        companionMood: parsed.companionMood || fallbackAdaptive.companionMood,
+        companionLine: hasCustomLine ? parsed.companionLine : fallbackAdaptive.companionLine
       }
     };
   } catch (err) {
     const fallbackPlan = buildLocalPreviewPlan({
       fields: safeFields,
       profileVault: combinedVault,
-      gapInstruction
+      gapInstruction,
+      pet: safePet,
+      situation: resolvedSituation
     });
     return {
       ok: true,
@@ -582,19 +751,15 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
       return false;
     }
 
-    if (
-      msg.type === "PD_TEST_CONNECTION" ||
-      msg.type === "PD_PLAN_FILL" ||
-      msg.type === "PD_VOICE_STT" ||
-      msg.type === "PD_VOICE_TTS"
-    ) {
-      if (sender?.tab || (sender?.id && chrome.runtime?.id && sender.id !== chrome.runtime.id)) {
+    const isSameExtension =
+      !sender?.id || !chrome.runtime?.id || sender.id === chrome.runtime.id;
+
+    // Test connection remains strictly extension-UI only (never callable from tab content scripts).
+    if (msg.type === "PD_TEST_CONNECTION") {
+      if (sender?.tab || !isSameExtension) {
         sendResponse({ ok: false, error: "Unauthorized message sender." });
         return false;
       }
-    }
-
-    if (msg.type === "PD_TEST_CONNECTION") {
       chrome.storage.local
         .get([STORAGE_KEYS.API_KEY, STORAGE_KEYS.PROXY_URL])
         .then((stored) =>
@@ -608,17 +773,158 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
       return true;
     }
 
-    if (msg.type === "PD_PLAN_FILL") {
+    if (msg.type === "PD_GET_COMPANION_PREFS") {
+      if (!isSameExtension) {
+        sendResponse({ ok: false, error: "Unauthorized message sender." });
+        return false;
+      }
       chrome.storage.local
-        .get([STORAGE_KEYS.VAULT_ENTRIES, STORAGE_KEYS.API_KEY, STORAGE_KEYS.PROXY_URL])
+        .get([
+          STORAGE_KEYS.SELECTED_PET,
+          STORAGE_KEYS.PET_SLEEPING,
+          STORAGE_KEYS.COMPANION_ENABLED,
+          STORAGE_KEYS.VOICE_READBACK,
+          STORAGE_KEYS.AUTO_GREET,
+          STORAGE_KEYS.VAULT_ENTRIES
+        ])
+        .then((stored) => {
+          const entries = Array.isArray(stored[STORAGE_KEYS.VAULT_ENTRIES])
+            ? stored[STORAGE_KEYS.VAULT_ENTRIES]
+            : [];
+          const nameEntry = entries.find(
+            (e) =>
+              e &&
+              e.enabled !== false &&
+              /^(full\s*)?name$/i.test(String(e.label || "").trim()) &&
+              !isSensitiveText(e.value)
+          );
+          const greetingName = nameEntry
+            ? String(nameEntry.value || "").trim().split(/\s+/)[0].slice(0, 24)
+            : "";
+          sendResponse({
+            ok: true,
+            selectedPet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
+              ? stored[STORAGE_KEYS.SELECTED_PET]
+              : null,
+            resolvedPet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
+              ? stored[STORAGE_KEYS.SELECTED_PET]
+              : "panda",
+            petSleeping: Boolean(stored[STORAGE_KEYS.PET_SLEEPING]),
+            companionEnabled: stored[STORAGE_KEYS.COMPANION_ENABLED] !== false,
+            voiceReadbackEnabled: stored[STORAGE_KEYS.VOICE_READBACK] !== false,
+            autoGreetEnabled: Boolean(stored[STORAGE_KEYS.AUTO_GREET]),
+            greetingName
+          });
+        })
+        .catch(() => sendResponse({ ok: false, error: "Failed to load companion preferences." }));
+      return true;
+    }
+
+    if (msg.type === "PD_SET_COMPANION_PREFS") {
+      if (!isSameExtension) {
+        sendResponse({ ok: false, error: "Unauthorized message sender." });
+        return false;
+      }
+      const updates = {};
+      if (VALID_PETS.includes(msg.selectedPet)) {
+        updates[STORAGE_KEYS.SELECTED_PET] = msg.selectedPet;
+      }
+      if (typeof msg.petSleeping === "boolean") {
+        updates[STORAGE_KEYS.PET_SLEEPING] = msg.petSleeping;
+      }
+      if (typeof msg.companionEnabled === "boolean") {
+        updates[STORAGE_KEYS.COMPANION_ENABLED] = msg.companionEnabled;
+      }
+      if (typeof msg.autoGreetEnabled === "boolean") {
+        updates[STORAGE_KEYS.AUTO_GREET] = msg.autoGreetEnabled;
+      }
+
+      chrome.storage.local
+        .set(updates)
+        .then(() =>
+          chrome.storage.local.get([
+            STORAGE_KEYS.SELECTED_PET,
+            STORAGE_KEYS.PET_SLEEPING,
+            STORAGE_KEYS.COMPANION_ENABLED,
+            STORAGE_KEYS.VOICE_READBACK,
+            STORAGE_KEYS.AUTO_GREET
+          ])
+        )
+        .then((stored) => {
+          const prefs = {
+            selectedPet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
+              ? stored[STORAGE_KEYS.SELECTED_PET]
+              : null,
+            resolvedPet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
+              ? stored[STORAGE_KEYS.SELECTED_PET]
+              : "panda",
+            petSleeping: Boolean(stored[STORAGE_KEYS.PET_SLEEPING]),
+            companionEnabled: stored[STORAGE_KEYS.COMPANION_ENABLED] !== false,
+            voiceReadbackEnabled: stored[STORAGE_KEYS.VOICE_READBACK] !== false,
+            autoGreetEnabled: Boolean(stored[STORAGE_KEYS.AUTO_GREET])
+          };
+          // Broadcast updated pet/sleep/visibility state to active tab if available.
+          if (chrome.tabs?.query && chrome.tabs?.sendMessage) {
+            chrome.tabs
+              .query({ active: true, currentWindow: true })
+              .then(([tab]) => {
+                if (tab?.id) {
+                  return chrome.tabs.sendMessage(tab.id, { type: "PD_COMPANION_SYNC", prefs }).catch(() => {});
+                }
+                return null;
+              })
+              .catch(() => {});
+          }
+          sendResponse({ ok: true, prefs });
+        })
+        .catch(() => sendResponse({ ok: false, error: "Failed to save companion preferences." }));
+      return true;
+    }
+
+    if (msg.type === "PD_OPEN_PANEL") {
+      if (!isSameExtension) {
+        sendResponse({ ok: false, error: "Unauthorized message sender." });
+        return false;
+      }
+      Promise.resolve()
+        .then(() => chrome.action?.openPopup?.())
+        .then(() => sendResponse({ ok: true, opened: true }))
+        .catch(() =>
+          sendResponse({
+            ok: true,
+            opened: false,
+            tip: "Click the PaniDone icon in your Chrome toolbar to open Profile Vault & Settings."
+          })
+        );
+      return true;
+    }
+
+    if (msg.type === "PD_PLAN_FILL") {
+      if (!isSameExtension) {
+        sendResponse({ ok: false, error: "Unauthorized message sender." });
+        return false;
+      }
+      const fromTab = Boolean(sender?.tab);
+      chrome.storage.local
+        .get([
+          STORAGE_KEYS.VAULT_ENTRIES,
+          STORAGE_KEYS.API_KEY,
+          STORAGE_KEYS.PROXY_URL,
+          STORAGE_KEYS.SELECTED_PET
+        ])
         .then((stored) =>
           planFillWithSarvam({
             fields: msg.fields,
-            vaultEntries: Array.isArray(msg.vaultEntries)
-              ? msg.vaultEntries
-              : stored[STORAGE_KEYS.VAULT_ENTRIES] || [],
-            profileVaultText: msg.profileVaultText || "",
+            vaultEntries:
+              !fromTab && Array.isArray(msg.vaultEntries)
+                ? msg.vaultEntries
+                : stored[STORAGE_KEYS.VAULT_ENTRIES] || [],
+            profileVaultText: fromTab ? "" : msg.profileVaultText || "",
             gapInstruction: msg.gapInstruction || "",
+            pet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
+              ? stored[STORAGE_KEYS.SELECTED_PET]
+              : "panda",
+            situation: typeof msg.situation === "string" ? msg.situation : "",
             apiKey: stored[STORAGE_KEYS.API_KEY] || "",
             proxyUrl: stored[STORAGE_KEYS.PROXY_URL] || ""
           })
@@ -629,6 +935,10 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     }
 
     if (msg.type === "PD_VOICE_STT") {
+      if (!isSameExtension) {
+        sendResponse({ ok: false, error: "Unauthorized message sender." });
+        return false;
+      }
       chrome.storage.local
         .get([STORAGE_KEYS.API_KEY, STORAGE_KEYS.PROXY_URL])
         .then((stored) =>
@@ -647,12 +957,16 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     }
 
     if (msg.type === "PD_VOICE_TTS") {
+      if (!isSameExtension) {
+        sendResponse({ ok: false, error: "Unauthorized message sender." });
+        return false;
+      }
       chrome.storage.local
         .get([STORAGE_KEYS.API_KEY, STORAGE_KEYS.PROXY_URL])
         .then((stored) =>
           synthesizeWithBulbul({
             text: msg.text || "",
-            targetLanguageCode: msg.targetLanguageCode || "en-IN",
+            targetLanguageCode: msg.targetLanguageCode || "",
             speaker: msg.speaker || SARVAM_TTS_SPEAKER,
             apiKey: stored[STORAGE_KEYS.API_KEY] || "",
             proxyUrl: stored[STORAGE_KEYS.PROXY_URL] || ""

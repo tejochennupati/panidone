@@ -5,7 +5,11 @@ const STORAGE_KEYS = {
   ONBOARDING_DISMISSED: "onboardingDismissed",
   API_KEY: "sarvamApiKey",
   PROXY_URL: "sarvamProxyUrl",
-  VOICE_READBACK: "voiceReadbackEnabled"
+  VOICE_READBACK: "voiceReadbackEnabled",
+  SELECTED_PET: "selectedPet",
+  PET_SLEEPING: "petSleeping",
+  COMPANION_ENABLED: "companionEnabled",
+  AUTO_GREET: "autoGreetEnabled"
 };
 
 export const SESSION_STORAGE_KEY = "pdPopupSessionState";
@@ -97,6 +101,10 @@ export function buildCopyFallbackText({ scannedFields = [], previewItems = [] } 
 let vaultEntries = [];
 let onboardingDismissed = false;
 let voiceReadbackEnabled = true;
+let selectedPet = null;
+let petSleeping = false;
+let companionEnabled = true;
+let autoGreetEnabled = false;
 let scannedFields = [];
 let previewItems = [];
 let missingDetails = [];
@@ -120,6 +128,8 @@ function initElements() {
     tabSettings: document.getElementById("tabSettings"),
     fillView: document.getElementById("fillView"),
     settingsView: document.getElementById("settingsView"),
+    petOnboardingBar: document.getElementById("petOnboardingBar"),
+    skipPetPickerBtn: document.getElementById("skipPetPickerBtn"),
     onboardingCard: document.getElementById("onboardingCard"),
     ignoreOnboardingBtn: document.getElementById("ignoreOnboardingBtn"),
     saveOnboardingBtn: document.getElementById("saveOnboardingBtn"),
@@ -157,6 +167,10 @@ function initElements() {
     vaultList: document.getElementById("vaultList"),
     wipeDataBtn: document.getElementById("wipeDataBtn"),
     vaultStatus: document.getElementById("vaultStatus"),
+    companionEnabledToggle: document.getElementById("companionEnabledToggle"),
+    autoGreetToggle: document.getElementById("autoGreetToggle"),
+    companionSleepBtn: document.getElementById("companionSleepBtn"),
+    companionStatus: document.getElementById("companionStatus"),
     apiStatusPill: document.getElementById("apiStatusPill"),
     apiKeyInput: document.getElementById("apiKeyInput"),
     proxyUrlInput: document.getElementById("proxyUrlInput"),
@@ -449,21 +463,84 @@ async function sendMessageToTab(tabId, message) {
   }
 }
 
+function updateCompanionUI() {
+  const resolved = selectedPet || "panda";
+  if (els.petOnboardingBar) {
+    els.petOnboardingBar.classList.toggle("hidden", Boolean(selectedPet));
+  }
+  if (els.companionEnabledToggle) {
+    els.companionEnabledToggle.checked = companionEnabled;
+  }
+  if (els.autoGreetToggle) {
+    els.autoGreetToggle.checked = autoGreetEnabled;
+  }
+  if (els.companionSleepBtn) {
+    els.companionSleepBtn.textContent = petSleeping ? "☀️ Wake Pet" : "💤 Sleep";
+  }
+  if (typeof document !== "undefined") {
+    for (const btn of document.querySelectorAll("[data-pet-setting]")) {
+      btn.classList.toggle("active", btn.dataset.petSetting === resolved);
+    }
+    for (const btn of document.querySelectorAll("[data-pet-pick]")) {
+      btn.classList.toggle("active", btn.dataset.petPick === resolved);
+    }
+  }
+}
+
+async function syncCompanionPrefs(updates = {}) {
+  const res = await chrome.runtime.sendMessage({
+    type: "PD_SET_COMPANION_PREFS",
+    ...updates
+  });
+  const prefs = res?.prefs || {
+    selectedPet: updates.selectedPet ?? selectedPet,
+    resolvedPet: updates.selectedPet ?? selectedPet ?? "panda",
+    petSleeping: updates.petSleeping ?? petSleeping,
+    companionEnabled: updates.companionEnabled ?? companionEnabled,
+    autoGreetEnabled: updates.autoGreetEnabled ?? autoGreetEnabled,
+    voiceReadbackEnabled
+  };
+  selectedPet = prefs.selectedPet;
+  petSleeping = Boolean(prefs.petSleeping);
+  companionEnabled = prefs.companionEnabled !== false;
+  autoGreetEnabled = Boolean(prefs.autoGreetEnabled);
+  updateCompanionUI();
+
+  try {
+    const tab = await getActiveTab();
+    await sendMessageToTab(tab.id, { type: "PD_COMPANION_SYNC", prefs });
+  } catch (_err) {
+    // Active tab may be browser-internal or not scannable.
+  }
+}
+
 async function hydrate() {
   const data = await chrome.storage.local.get([
     STORAGE_KEYS.VAULT_ENTRIES,
     STORAGE_KEYS.ONBOARDING_DISMISSED,
     STORAGE_KEYS.API_KEY,
     STORAGE_KEYS.PROXY_URL,
-    STORAGE_KEYS.VOICE_READBACK
+    STORAGE_KEYS.VOICE_READBACK,
+    STORAGE_KEYS.SELECTED_PET,
+    STORAGE_KEYS.PET_SLEEPING,
+    STORAGE_KEYS.COMPANION_ENABLED,
+    STORAGE_KEYS.AUTO_GREET
   ]);
 
   vaultEntries = Array.isArray(data[STORAGE_KEYS.VAULT_ENTRIES]) ? data[STORAGE_KEYS.VAULT_ENTRIES] : [];
   onboardingDismissed = Boolean(data[STORAGE_KEYS.ONBOARDING_DISMISSED]);
   voiceReadbackEnabled = data[STORAGE_KEYS.VOICE_READBACK] !== false;
+  selectedPet = ["panda", "dog", "cat", "bear"].includes(data[STORAGE_KEYS.SELECTED_PET])
+    ? data[STORAGE_KEYS.SELECTED_PET]
+    : null;
+  petSleeping = Boolean(data[STORAGE_KEYS.PET_SLEEPING]);
+  companionEnabled = data[STORAGE_KEYS.COMPANION_ENABLED] !== false;
+  autoGreetEnabled = Boolean(data[STORAGE_KEYS.AUTO_GREET]);
+
   if (els.voiceReadbackToggle) {
     els.voiceReadbackToggle.checked = voiceReadbackEnabled;
   }
+  updateCompanionUI();
 
   const savedKey = typeof data[STORAGE_KEYS.API_KEY] === "string" ? data[STORAGE_KEYS.API_KEY] : "";
   const savedProxy = typeof data[STORAGE_KEYS.PROXY_URL] === "string" ? data[STORAGE_KEYS.PROXY_URL] : "";
@@ -577,12 +654,20 @@ async function handleWipeData() {
     STORAGE_KEYS.ONBOARDING_DISMISSED,
     STORAGE_KEYS.API_KEY,
     STORAGE_KEYS.PROXY_URL,
-    STORAGE_KEYS.VOICE_READBACK
+    STORAGE_KEYS.VOICE_READBACK,
+    STORAGE_KEYS.SELECTED_PET,
+    STORAGE_KEYS.PET_SLEEPING,
+    STORAGE_KEYS.COMPANION_ENABLED,
+    STORAGE_KEYS.AUTO_GREET
   ]);
   await clearPopupSessionState();
   vaultEntries = [];
   onboardingDismissed = false;
   voiceReadbackEnabled = true;
+  selectedPet = null;
+  petSleeping = false;
+  companionEnabled = true;
+  autoGreetEnabled = false;
   scannedFields = [];
   previewItems = [];
   missingDetails = [];
@@ -592,6 +677,7 @@ async function handleWipeData() {
   els.proxyUrlInput.value = "";
   if (els.voiceReadbackToggle) els.voiceReadbackToggle.checked = true;
   if (els.voiceStatus) setStatus(els.voiceStatus, "");
+  updateCompanionUI();
   applyPlanSourceBadge("");
   renderScannedFields([]);
   updateActionButtonStates();
@@ -647,7 +733,9 @@ async function handlePreviewPlan() {
       fields: scannedFields,
       vaultEntries,
       profileVaultText: vaultEntriesToText(vaultEntries),
-      gapInstruction: els.gapInput.value.trim()
+      gapInstruction: els.gapInput.value.trim(),
+      pet: selectedPet || "panda",
+      situation: scannedFields.length >= 6 ? "long-form" : "standard"
     });
 
     if (!response?.ok || !response.plan) {
@@ -666,7 +754,7 @@ async function handlePreviewPlan() {
     await sendMessageToTab(tab.id, { type: "PD_PREVIEW", filled: previewItems });
 
     applyPlanSourceBadge(response.source);
-    const baseMsg = plan.voice_summary || `Prepared ${previewItems.length} field(s).`;
+    const baseMsg = plan.companionLine || plan.voice_summary || `Prepared ${previewItems.length} field(s).`;
     const suffix = response.fallbackReason ? ` (Fallback: ${response.fallbackReason})` : "";
     lastSpokenText = baseMsg;
     setScanStatus(`${baseMsg}${suffix}`, previewItems.length > 0 ? "ok" : "warn");
@@ -944,7 +1032,7 @@ async function handleToggleVoiceRecord() {
     stopActiveRecording();
     setStatus(
       els.voiceStatus,
-      "Mic permission blocked in popup — click Audio File to upload a voice clip, or type below.",
+      "Use the Floating Companion mic on the page, or upload an Audio File.",
       "warn"
     );
   }
@@ -1058,6 +1146,43 @@ if (typeof document !== "undefined") {
   });
   els.saveApiBtn.addEventListener("click", handleSaveApi);
   els.testApiBtn.addEventListener("click", handleTestApi);
+
+  els.skipPetPickerBtn?.addEventListener("click", async () => {
+    await syncCompanionPrefs({ selectedPet: "panda" });
+  });
+  for (const btn of document.querySelectorAll("[data-pet-pick]")) {
+    btn.addEventListener("click", async () => {
+      await syncCompanionPrefs({ selectedPet: btn.dataset.petPick, petSleeping: false });
+    });
+  }
+  for (const btn of document.querySelectorAll("[data-pet-setting]")) {
+    btn.addEventListener("click", async () => {
+      await syncCompanionPrefs({ selectedPet: btn.dataset.petSetting, petSleeping: false });
+      setStatus(els.companionStatus, `Switched companion to ${btn.textContent.trim()}.`, "ok");
+    });
+  }
+  els.companionEnabledToggle?.addEventListener("change", async () => {
+    await syncCompanionPrefs({ companionEnabled: els.companionEnabledToggle.checked });
+    setStatus(
+      els.companionStatus,
+      els.companionEnabledToggle.checked ? "Companion visible on pages." : "Companion hidden."
+    );
+  });
+  els.autoGreetToggle?.addEventListener("change", async () => {
+    await syncCompanionPrefs({ autoGreetEnabled: els.autoGreetToggle.checked });
+    setStatus(
+      els.companionStatus,
+      els.autoGreetToggle.checked ? "Auto-greet enabled on open." : "Auto-greet muted."
+    );
+  });
+  els.companionSleepBtn?.addEventListener("click", async () => {
+    const nextSleeping = !petSleeping;
+    await syncCompanionPrefs({ petSleeping: nextSleeping });
+    setStatus(
+      els.companionStatus,
+      nextSleeping ? "Companion is napping in its Pet House." : "Companion is awake!"
+    );
+  });
 
   hydrate().catch((err) => {
     setStatus(els.scanStatus, err?.message || "Failed to initialize popup.", "err");
