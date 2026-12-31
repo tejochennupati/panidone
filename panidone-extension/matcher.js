@@ -1,13 +1,29 @@
 /**
- * Local deterministic field-to-vault matcher and sensitive-data guardrail helper.
- * Used when no Sarvam API key/proxy is configured or as an automatic fallback.
+ * Local deterministic Profile Vault matcher and sensitive-field guardrail.
+ * Populates Verified Vault Facts locally in <10ms without any network roundtrip.
  */
 
 export const SENSITIVE_PATTERN =
-  /(\bpassword\b|\bpasscode\b|\bpin\b|\botp\b|\bone[-_\s]?time\b|\baadhaar\b|\badhar\b|\bgov(?:ernmen)?t\s*id\b|\bpan\s*(?:card|no|number)?\b|\bcvv\b|\bcvc\b|\bssn\b|\bpassport\b|\bbank\s*account\b)/i;
+  /(\bpassword\b|\bpasscode\b|\bpassphrase\b|\bpwd\b|\bpin\b|\botp\b|\bone[-_\s]?time\b|\baadhaar\b|\badhar\b|\bgov(?:ernmen)?t\s*id\b|\bpan\s*(?:card|no|number)?\b|\bcvv\b|\bcvc\b|\bssn\b|\bpassport\b|\bbank\s*account\b|\brouting\s*(?:no|number)?\b|\bifsc\b|\bcredit\s*card\b|\bdebit\s*card\b|\btax\s*id\b)/i;
+
+const PASSWORD_PATTERN = /(\bpassword\b|\bpasscode\b|\bpassphrase\b|\bpwd\b|\bpin\b)/i;
 
 const NON_PERSONAL_NAME_PATTERN =
   /\b(?:company|org(?:anization)?|employer|business|firm|startup|project|domain|team|user|account|bank|college|school|university|institute|product|app|repo(?:sitory)?|file|event|track|city|street|emergency|father(?:'s|s)?|mother(?:'s|s)?|parent(?:'s|s)?|spouse(?:'s|s)?|guardian(?:'s|s)?)\s*name\b|\bname\s+of\s+(?:the\s+)?(?:company|org(?:anization)?|project|school|college|university|institute|team|business|firm|startup|bank)\b/i;
+
+export const CALM_SENSITIVE_NOTICE =
+  "For your security, I skipped bank details, passwords, and IDs—please enter those yourself.";
+
+export const PASSWORD_WARNING_NOTICE =
+  "Be careful with your passwords—don't save them here. Enter passwords yourself.";
+
+export function isPasswordText(text) {
+  return PASSWORD_PATTERN.test(String(text || ""));
+}
+
+export function getSensitiveWarning(text) {
+  return isPasswordText(text) ? PASSWORD_WARNING_NOTICE : CALM_SENSITIVE_NOTICE;
+}
 
 export function isNonPersonalNameHint(hint) {
   return NON_PERSONAL_NAME_PATTERN.test(String(hint || ""));
@@ -17,11 +33,13 @@ function isPersonalNameHint(hint) {
   if (isNonPersonalNameHint(hint)) {
     return false;
   }
-  return /\b(full\s*name|your\s*name|applicant\s*name|student\s*name|candidate\s*name|name)\b/i.test(hint);
+  return /\b(full\s*name|your\s*name|applicant\s*name|student\s*name|candidate\s*name|first\s*name|name)\b/i.test(
+    hint
+  );
 }
 
 /**
- * Returns true if a field label or value appears to reference excluded sensitive data.
+ * Returns true if a label, hint, or value appears to reference excluded sensitive data.
  * @param {string} text
  * @returns {boolean}
  */
@@ -30,7 +48,43 @@ export function isSensitiveText(text) {
 }
 
 /**
- * Converts enabled non-sensitive Vault entries into a clean text block for prompts and matching.
+ * Normalizes a form field label before saving it as a reusable local profile key.
+ */
+export function normalizeProfileLabel(label) {
+  return String(label || "")
+    .replace(/\((?:optional|required|e\.g\.[^)]*)\)/gi, "")
+    .replace(/[*:]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Filters candidate entries from "Details to fill" before saving to chrome.storage.local,
+ * strictly excluding sensitive secrets, passwords, OTPs, bank accounts, and government IDs.
+ * @param {Array<{ label?: string, value?: string }>} entries
+ */
+export function partitionSafeProfileSaves(entries) {
+  const safeEntries = [];
+  let blockedCount = 0;
+  let blockedPasswordCount = 0;
+
+  for (const item of Array.isArray(entries) ? entries : []) {
+    const label = normalizeProfileLabel(item?.label || "");
+    const value = String(item?.value || "").trim();
+    if (!label || !value) continue;
+    const combined = `${label} ${value}`;
+    if (isSensitiveText(combined)) {
+      blockedCount += 1;
+      if (isPasswordText(combined)) blockedPasswordCount += 1;
+      continue;
+    }
+    safeEntries.push({ label, value });
+  }
+
+  return { safeEntries, blockedCount, blockedPasswordCount };
+}
+/**
+ * Converts enabled non-sensitive Vault entries into a structured text block for local matching and Gemini drafting.
  * @param {Array<{ label?: string, value?: string, enabled?: boolean }>} entries
  * @returns {string}
  */
@@ -44,13 +98,14 @@ export function vaultEntriesToText(entries) {
 }
 
 /**
- * Extracts known non-ID facts from Vault text or structured entries.
+ * Extracts non-sensitive facts from Vault text or structured entries.
  * @param {string} vaultText
  * @returns {Record<string, string>}
  */
 export function parseVaultFacts(vaultText) {
   const text = String(vaultText || "");
   const facts = {};
+  const customPairs = [];
 
   for (const line of text.split(/\n+/)) {
     const idx = line.indexOf(":");
@@ -59,19 +114,25 @@ export function parseVaultFacts(vaultText) {
     const rawVal = line.slice(idx + 1).trim();
     if (!rawVal || isSensitiveText(`${rawKey} ${rawVal}`)) continue;
 
+    customPairs.push({ key: rawKey, value: rawVal });
+
     if (/^(full\s*)?name$/.test(rawKey)) facts.name = rawVal;
     else if (/^e-?mail$/.test(rawKey)) facts.email = rawVal;
     else if (/^(phone|mobile|contact|tel)$/.test(rawKey)) facts.phone = rawVal;
     else if (/^(role|title|headline|occupation)$/.test(rawKey)) facts.role = rawVal;
-    else if (/^(bio|about|summary)$/.test(rawKey)) facts.bio = rawVal;
+    else if (/^(bio|about|summary|experience)$/.test(rawKey)) facts.bio = rawVal;
+    else if (/^(projects?|portfolio\s*projects?)$/.test(rawKey)) facts.projects = rawVal;
+    else if (/^(skills?|tech\s*stack)$/.test(rawKey)) facts.skills = rawVal;
     else if (/^(links?|url|website|portfolio|github|linkedin)$/.test(rawKey)) facts.links = rawVal;
     else if (/^(city|location|hometown)$/.test(rawKey)) facts.location = rawVal;
     else if (/^(address|street(\s*address)?)$/.test(rawKey)) facts.address = rawVal;
     else if (/^(zip|postal(\s*code)?|pin\s*code)$/.test(rawKey)) facts.zip = rawVal;
     else if (/^country$/.test(rawKey)) facts.country = rawVal;
     else if (/^(company|organization|employer)$/.test(rawKey)) facts.company = rawVal;
-    else if (/^(education|college|university|degree)$/.test(rawKey)) facts.education = rawVal;
-    else if (/^(dob|date\s*of\s*birth)$/.test(rawKey)) facts.dob = rawVal;
+    else if (/^(education|college|university|degree|major|branch|gpa|cgpa)$/.test(rawKey)) {
+      if (/gpa|cgpa/.test(rawKey)) facts.gpa = rawVal;
+      else facts.education = rawVal;
+    } else if (/^(dob|date\s*of\s*birth)$/.test(rawKey)) facts.dob = rawVal;
   }
 
   if (!facts.email) {
@@ -86,28 +147,33 @@ export function parseVaultFacts(vaultText) {
     if (phoneMatch) facts.phone = phoneMatch[1].replace(/\s+/g, " ").trim();
   }
 
-  if (!facts.name) {
-    const nameMatch = text.match(/(?:my name is|naa name|name\s*[:\-])\s*([A-Za-z][A-Za-z .'-]{1,50}?)(?=[.,;\n|]|$)/i);
-    if (nameMatch) facts.name = nameMatch[1].trim();
-  }
-
-  if (!facts.location) {
-    const locMatch = text.match(
-      /(?:i am from|i live in|city|location|hometown)\s*[:\-]\s*([A-Za-z0-9][A-Za-z0-9 ,.'-]{2,70}?)(?=[.\n|]|$)/i
-    );
-    if (locMatch) facts.location = locMatch[1].trim();
-  }
-
   if (!facts.links) {
     const urlMatch = text.match(/https?:\/\/[^\s,;]+/i);
     if (urlMatch) facts.links = urlMatch[0];
   }
 
+  if (!facts.name) {
+    const introName = text.match(/(?:^|\n)(?:name\s*[:\-]\s*)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})(?=\s*(?:\n|$|\|))/);
+    if (introName && !isSensitiveText(introName[1])) {
+      facts.name = introName[1].trim();
+    }
+  }
+
+  if (!facts.age) {
+    const ageMatch =
+      text.match(/\bage\s*[:\-]?\s*(\d{2})\b/i) ||
+      text.match(/\b(\d{2})\s+years?\s+old\b/i);
+    if (ageMatch) {
+      facts.age = ageMatch[1];
+    }
+  }
+
+  facts._customPairs = customPairs;
   return facts;
 }
 
 /**
- * Parses key-value pairs or a general note from the gap-fill text input.
+ * Parses key-value pairs or a general drafting note from the panel instruction field.
  * @param {string} gapText
  * @returns {{ pairs: Array<{ key: string, value: string }>, rawNote: string }}
  */
@@ -116,11 +182,8 @@ export function parseGapNotes(gapText) {
   const pairs = [];
   const seen = new Set();
 
-  for (const segment of rawNote.split(/\n|;|(?:\band\b)|(?:\binka\b)/i)) {
-    const line = segment
-      .trim()
-      .replace(/^(?:hey|hi|hello|okay|ok|pandu|panidone)[,:\s]+/i, "")
-      .trim();
+  for (const segment of rawNote.split(/\n|;|(?:\band\b)/i)) {
+    const line = segment.trim();
     if (!line) continue;
 
     let key = "";
@@ -130,32 +193,12 @@ export function parseGapNotes(gapText) {
       key = line.slice(0, colonIdx).trim().toLowerCase();
       value = line.slice(colonIdx + 1).trim();
     } else {
-      const tenglishMatch = line.match(
-        /^(?:naa|my)\s+(full\s*name|name|e-?mail|phone|mobile|city|town|location|address|college|university|company|role|bio|reason|note|country|zip|branch)\s+(?:is|are|vachesi|ante)?\s*(.+)$/i
+      const setMatch = line.match(
+        /^(?:change|update|set|make|my)\s+(?:the\s+)?(full\s*name|name|e-?mail|phone|mobile|city|location|address|college|university|company|role|bio|reason|note|country|zip|branch|gpa|skills|projects|links?|url)\s+(?:to|as|is|=)\s+(.+)$/i
       );
-      const loMatch = !tenglishMatch
-        ? line.match(
-            /^(full\s*name|name|e-?mail|phone|mobile|city|town|location|address|college|university|company|role|bio|reason|note|country|zip|branch)\s+lo\s+(.+)$/i
-          )
-        : null;
-      const isMatch =
-        !tenglishMatch && !loMatch
-          ? line.match(/^(?:my\s+)?([a-z][a-z\s]{1,24}?)\s+(?:is|are)\s+(.+)$/i)
-          : null;
-      const bareFieldMatch =
-        !tenglishMatch && !loMatch && !isMatch
-          ? line.match(
-              /^(full\s*name|name|e-?mail|phone|mobile|city|town|location|address|college|university|company|role|bio|reason|note|country|zip|branch)\s+(.+)$/i
-            )
-          : null;
-      const match = tenglishMatch || loMatch || isMatch || bareFieldMatch;
-      if (match) {
-        key = match[1].trim().toLowerCase();
-        value = match[2]
-          .trim()
-          .replace(/\s+(?:ani\s+pettu|pettu|pettandi)$/i, "")
-          .replace(/[.,!?]+$/, "")
-          .trim();
+      if (setMatch) {
+        key = setMatch[1].trim().toLowerCase();
+        value = setMatch[2].trim().replace(/[.,!?]+$/, "").trim();
       }
     }
 
@@ -171,179 +214,59 @@ export function parseGapNotes(gapText) {
   return { pairs, rawNote };
 }
 
-export function detectUserTone(text) {
-  const raw = String(text || "");
-  if (/\b(tired|exhausted|sleepy|drained|burnout|long day|headache|fever|sick|ugh|too long|nidra|alasi)\b/i.test(raw)) {
-    return "tired";
-  }
-  if (/\b(stressed|anxious|worried|overwhelmed|stuck|confused|frustrated|annoying|hate forms|urgent|deadline|panic|tension)\b/i.test(raw)) {
-    return "stressed";
-  }
-  if (/\b(quick|quickly|fast|hurry|asap|right now|jaldi|tvaraga|short on time)\b/i.test(raw)) {
-    return "rushed";
-  }
-  if (/\b(thanks|thank you|awesome|great|nice|cool|love|super|bagundi)\b/i.test(raw)) {
-    return "happy";
-  }
-  return "casual";
-}
-
-export function detectUserLanguage(text) {
-  const raw = String(text || "");
-  if (/[\u0C00-\u0C7F]/.test(raw)) {
-    return "te";
-  }
-  if (/\b(nenu|naaku|chesey|chey|aipoindi|bagundi|sari|inkaa|kaavali|konchem|tvaraga|vaddhu|okati|padaku)\b/i.test(raw)) {
-    return "tenglish";
-  }
-  return "en";
-}
-
-const PET_PREFIX_VIBE = {
-  panda: { ready: "Anni set chesanu — okasari chusi approve cheyana?" },
-  dog: { ready: "Super! Anni ready — okka click tho Approve nokkey!" },
-  cat: { ready: "Calm ga set chesanu — chusi approve cheyana?" },
-  bear: { ready: "Anni ready ga unnayi — okasari chusi approve chesey." }
-};
-
-/**
- * Builds a warm, casual 1-sentence companion reply + mood from page situation, voice tone, language, and pet vibe.
- */
-export function buildAdaptiveCompanionReply({
-  pet = "panda",
-  fieldsCount = 0,
-  filled = [],
-  filledCount = 0,
-  missing = [],
-  situation = "",
-  userText = ""
-} = {}) {
-  const tone = detectUserTone(userText);
-  const lang = detectUserLanguage(userText);
-  const safePet = ["panda", "dog", "cat", "bear"].includes(pet) ? pet : "panda";
-  const missingList = Array.isArray(missing) ? missing : [];
-  const filledList = Array.isArray(filled) ? filled : [];
-  const effectiveFilledCount = filledCount || filledList.length;
-
-  if (situation === "undo") {
-    return {
-      companionMood: "reassuring",
-      companionLine: "Venakki teesesa."
-    };
-  }
-
-  if (situation === "error") {
-    return {
-      companionMood: "reassuring",
-      companionLine: "Chinna hiccup vachindi, local ga ready chesanu."
-    };
-  }
-
-  if (situation === "applied") {
-    return {
-      companionMood: "happy",
-      companionLine: "Done! Set chesesa, okasari chudu."
-    };
-  }
-
-  if (tone === "tired" || tone === "stressed" || (fieldsCount >= 6 && effectiveFilledCount > 0)) {
-    return {
-      companionMood: "reassuring",
-      companionLine:
-        lang === "en" && (tone === "tired" || tone === "stressed")
-          ? "Okay, okay, take it easy—I lined everything up for you, just give it a quick look."
-          : "Cool ga undu, anni ready chesanu — okasari chusi ok cheppu."
-    };
-  }
-
-  if (tone === "rushed") {
-    return {
-      companionMood: "focused",
-      companionLine:
-        lang === "en"
-          ? "Got it! Ready to go—one click to fill."
-          : "Ready ga undi! Okka click tho fill chesey."
-    };
-  }
-
-  if (effectiveFilledCount === 1 && filledList[0]?.label && filledList[0]?.value) {
-    const first = filledList[0];
-    const shortVal = String(first.value).trim().slice(0, 28);
-    return {
-      companionMood: safePet === "dog" ? "playful" : "cozy",
-      companionLine: `${first.label} lo ${shortVal} ani pettanu, idi ok na? Approve cheyana?`
-    };
-  }
-
-  if (effectiveFilledCount > 1 && filledList[0]?.label && filledList[0]?.value) {
-    const first = filledList[0];
-    const shortVal = String(first.value).trim().slice(0, 22);
-    return {
-      companionMood: safePet === "dog" ? "playful" : "cozy",
-      companionLine: `${first.label} lo ${shortVal} ani inka ${effectiveFilledCount - 1} fields pettanu, idi ok na? Approve cheyana?`
-    };
-  }
-
-  if (missingList.length > 0 && effectiveFilledCount > 0) {
-    const firstMissing = missingList[0]?.label || "missing detail";
-    return {
-      companionMood: "cozy",
-      companionLine: `${effectiveFilledCount} fill ki ready, ${firstMissing} okkati cheppu.`
-    };
-  }
-
-  if (effectiveFilledCount === 0 && fieldsCount > 0) {
-    return {
-      companionMood: "reassuring",
-      companionLine: "Ee form lo em fill cheyalo cheppu, nenu ready chesta."
-    };
-  }
-
-  if (tone === "happy") {
-    return {
-      companionMood: "happy",
-      companionLine: "Super! Chusi ok aithe Approve nokkey."
-    };
-  }
-
-  return {
-    companionMood: safePet === "dog" ? "playful" : "cozy",
-    companionLine: PET_PREFIX_VIBE[safePet].ready
-  };
-}
-
 function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function matchesPairKeyToField(pairKey, label, placeholder, hint) {
-  const cleanKey = String(pairKey || "").trim().toLowerCase();
+  const cleanKey = normalizeProfileLabel(pairKey).toLowerCase();
   if (!cleanKey) return false;
-  if (cleanKey === "name") {
+  if (cleanKey === "name" || cleanKey === "full name") {
     return isPersonalNameHint(hint);
   }
   const target = `${label} ${placeholder}`.toLowerCase();
-  const keyWords = cleanKey.split(/\s+/).filter((w) => w.length >= 3);
+  const rawTokens = cleanKey.match(/[a-z0-9]+/g) || [];
+  const longTokens = rawTokens.filter((w) => w.length >= 3);
+  const keyWords = longTokens.length > 0 ? longTokens : rawTokens.filter((w) => w.length >= 2);
   if (keyWords.length === 0) {
     return new RegExp(`\\b${escapeRegExp(cleanKey)}\\b`, "i").test(target);
   }
   return keyWords.every((w) => new RegExp(`\\b${escapeRegExp(w)}\\b`, "i").test(target));
 }
 
+function matchSelectOption(field, candidateValue) {
+  const resolvedValue = String(candidateValue ?? "").trim();
+  if (!resolvedValue) return null;
+  if (field.tag !== "select" || !Array.isArray(field.options) || field.options.length === 0) {
+    return resolvedValue;
+  }
+  const normalized = resolvedValue.toLowerCase();
+  const optionMatch =
+    field.options.find((opt) => String(opt.value ?? "").trim().toLowerCase() === normalized) ||
+    field.options.find((opt) => String(opt.text ?? "").trim().toLowerCase() === normalized);
+  return optionMatch ? String(optionMatch.value || optionMatch.text) : null;
+}
+
 /**
- * Builds a deterministic preview plan (`filled`, `missing`, `voice_summary`, `companionMood`, `companionLine`) from local Vault data.
- * @param {{ fields: Array<object>, profileVault: string, gapInstruction?: string, pet?: string, situation?: string }} params
+ * Builds a fast, deterministic preview plan from local Profile Vault facts and explicit user notes.
+ * Clearly separates `trust: "verified"` (exact Vault/note matches) from `trust: "draft"` / `missing`.
+ *
+ * @param {{ fields: Array<object>, profileVault: string, gapInstruction?: string, existingFills?: Array<{id: string, value: string, trust?: string}> }} params
  */
 export function buildLocalPreviewPlan({
   fields,
   profileVault,
   gapInstruction = "",
-  pet = "panda",
-  situation = ""
+  existingFills = []
 }) {
   const safeFields = Array.isArray(fields) ? fields : [];
   const facts = parseVaultFacts(profileVault);
   const { pairs, rawNote } = parseGapNotes(gapInstruction);
+  const existingById = new Map(
+    (Array.isArray(existingFills) ? existingFills : [])
+      .filter((item) => item && item.id && item.value != null && !isSensitiveText(item.value))
+      .map((item) => [String(item.id), item])
+  );
 
   const filled = [];
   const missing = [];
@@ -358,15 +281,19 @@ export function buildLocalPreviewPlan({
 
     let matchedValue = null;
     let source = "vault";
+    let trust = "verified";
 
+    // 1. Explicit gap-note key/value overrides
     for (const pair of pairs) {
       if (matchesPairKeyToField(pair.key, label, field.placeholder || "", hint)) {
         matchedValue = pair.value;
         source = "gap";
+        trust = "verified";
         break;
       }
     }
 
+    // 2. Standard Profile Vault fields
     if (matchedValue == null) {
       if (field.type === "email" || /\b(e-?mail)\b/i.test(hint)) {
         matchedValue = facts.email || null;
@@ -388,79 +315,101 @@ export function buildLocalPreviewPlan({
         matchedValue = facts.country || null;
       } else if (/\b(company|organization|employer)\b/i.test(hint)) {
         matchedValue = facts.company || null;
-      } else if (/\b(education|college|university|institute|course|branch|degree|qualification)\b/i.test(hint)) {
+      } else if (/\b(gpa|cgpa|grade)\b/i.test(hint)) {
+        matchedValue = facts.gpa || null;
+      } else if (/\b(education|college|university|institute|course|branch|degree|qualification|major)\b/i.test(hint)) {
         matchedValue = facts.education || null;
       } else if (field.type === "date" || /\b(dob|date\s*of\s*birth|birth\s*date)\b/i.test(hint)) {
         matchedValue = facts.dob || null;
       } else if (
         (field.tag === "textarea" || field.tag === "contenteditable") &&
-        /\b(bio|about|summary|intro|profile)\b/i.test(hint)
+        /\b(projects?|abstract|built|work)\b/i.test(hint) &&
+        facts.projects
       ) {
-        matchedValue = facts.bio || null;
+        matchedValue = facts.projects;
+        trust = "draft";
+      } else if (
+        (field.tag === "textarea" || field.tag === "contenteditable") &&
+        /\b(bio|about|summary|intro|profile|experience)\b/i.test(hint) &&
+        facts.bio
+      ) {
+        matchedValue = facts.bio;
+      } else if (/\b(skills?|stack|technologies)\b/i.test(hint) && facts.skills) {
+        matchedValue = facts.skills;
       } else if (
         (field.tag === "textarea" || field.tag === "contenteditable") &&
         pairs.length === 0 &&
         rawNote &&
         !isSensitiveText(rawNote) &&
-        /\b(reason|message|note|description|details|purpose|cover|letter|summary|why)\b/i.test(hint)
+        /\b(reason|message|note|description|details|purpose|cover|letter|why)\b/i.test(hint)
       ) {
         matchedValue = rawNote;
         source = "gap";
+        trust = "draft";
+      } else {
+        // Check custom vault entry label matches
+        for (const pair of facts._customPairs || []) {
+          if (matchesPairKeyToField(pair.key, label, field.placeholder || "", hint)) {
+            matchedValue = pair.value;
+            source = "vault";
+            trust = "verified";
+            break;
+          }
+        }
       }
     }
 
+    // 3. Preserve existing reviewed draft if still unmatched
+    if (matchedValue == null && existingById.has(field.id)) {
+      const prev = existingById.get(field.id);
+      matchedValue = prev.value;
+      source = prev.source || "draft";
+      trust = prev.trust || "draft";
+    }
+
     if (matchedValue != null && String(matchedValue).trim()) {
-      let resolvedValue = String(matchedValue).trim();
-      if (field.tag === "select" && Array.isArray(field.options) && field.options.length > 0) {
-        const normalized = resolvedValue.toLowerCase();
-        const optionMatch =
-          field.options.find((opt) => String(opt.value ?? "").trim().toLowerCase() === normalized) ||
-          field.options.find((opt) => String(opt.text ?? "").trim().toLowerCase() === normalized);
-        if (!optionMatch) {
-          missing.push({
-            id: field.id,
-            label,
-            reason: `Value "${resolvedValue}" did not match any select option.`,
-            question: `Which option should be selected for "${label}"?`
-          });
-          continue;
-        }
-        resolvedValue = String(optionMatch.value || optionMatch.text);
+      const resolvedValue = matchSelectOption(field, matchedValue);
+      if (resolvedValue == null) {
+        missing.push({
+          id: field.id,
+          label,
+          reason: `Value "${String(matchedValue).trim()}" did not match a select option.`,
+          question: `Which option should be selected for "${label}"?`
+        });
+        continue;
       }
 
       filled.push({
         id: field.id,
         label,
         value: resolvedValue,
-        confidence: source === "gap" ? 0.95 : 0.9,
-        source
+        confidence: trust === "verified" ? 0.95 : 0.78,
+        source,
+        trust
       });
     } else {
       missing.push({
         id: field.id,
         label,
-        reason: "No matching detail in Profile Vault or gap note.",
-        question: `What should go in "${label}"?`
+        reason: "Not in Profile Vault — candidate for Gemini BYOK drafting.",
+        question: `Draft or enter "${label}"?`
       });
     }
   }
 
-  const adaptive = buildAdaptiveCompanionReply({
-    pet,
-    fieldsCount: safeFields.length,
-    filled,
-    filledCount: filled.length,
-    missing,
-    situation,
-    userText: gapInstruction
-  });
+  const verifiedFacts = filled.filter((i) => i.trust === "verified");
+  const llmDrafts = filled.filter((i) => i.trust !== "verified");
+  const summary =
+    missing.length > 0
+      ? `${verifiedFacts.length} verified, ${llmDrafts.length} draft(s); ${missing.length} remaining.`
+      : `${verifiedFacts.length} verified, ${llmDrafts.length} draft(s) ready for review.`;
 
   return {
     filled,
     fills: filled,
+    verifiedFacts,
+    llmDrafts,
     missing,
-    voice_summary: `Prepared ${filled.length} field(s); ${missing.length} remaining.`,
-    companionMood: adaptive.companionMood,
-    companionLine: adaptive.companionLine
+    summary
   };
 }

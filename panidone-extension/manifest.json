@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
   "name": "PaniDone",
-  "version": "1.0.0",
-  "description": "Voice-first AI agent that scans web forms, fills known details from My Profile Vault, and confirms by voice before you submit.",
+  "version": "2.0.0",
+  "description": "Fast, privacy-first Gemini BYOK and Local Profile Vault companion for forms, applications, and blocked-page answer drafting.",
   "permissions": [
     "activeTab",
     "storage",
     "scripting"
   ],
   "host_permissions": [
-    "https://api.sarvam.ai/*"
+    "https://generativelanguage.googleapis.com/*"
   ],
   "optional_host_permissions": [
     "https://*/*",
@@ -22,7 +22,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "PaniDone — Stop Procrastinating",
+    "default_title": "PaniDone — Form & Answer Companion",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

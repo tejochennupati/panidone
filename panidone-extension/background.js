@@ -1,142 +1,142 @@
 import {
-  SYSTEM_PROMPT,
-  buildSarvamMappingPayload,
-  parseMappingResponse
+  GEMINI_DEFAULT_MODEL,
+  MISSING_GEMINI_KEY_ERROR,
+  normalizeGeminiModel,
+  parseAnswerPreferences,
+  buildGeminiMappingRequestBody,
+  buildGeminiScreenshotRequestBody,
+  buildGeminiDocumentImportBody,
+  extractGeminiResponseText,
+  parseMappingResponse,
+  parseScreenshotResponse,
+  parseDocumentImportResponse
 } from "./prompts.js";
 import {
   buildLocalPreviewPlan,
-  buildAdaptiveCompanionReply,
-  detectUserTone,
   isNonPersonalNameHint,
+  isSensitiveText,
   parseGapNotes,
   parseVaultFacts,
-  vaultEntriesToText,
-  isSensitiveText
+  vaultEntriesToText
 } from "./matcher.js";
 
-export const SARVAM_CHAT_ENDPOINT = "https://api.sarvam.ai/v1/chat/completions";
-export const SARVAM_STT_ENDPOINT = "https://api.sarvam.ai/speech-to-text";
-export const SARVAM_TTS_ENDPOINT = "https://api.sarvam.ai/text-to-speech";
-export const SARVAM_MODEL = "sarvam-105b";
-export const SARVAM_STT_MODEL = "saaras:v4";
-export const SARVAM_TTS_MODEL = "bulbul:v3";
-export const SARVAM_TTS_SPEAKER = "shubh";
-export const DEFAULT_TIMEOUT_MS = 15000;
-export const DEFAULT_MAX_RETRIES = 2;
-export const DEFAULT_RETRY_DELAY_MS = 350;
-
-export const VALID_PETS = ["panda", "dog", "cat", "bear"];
+export const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+export const GEMINI_MODEL = GEMINI_DEFAULT_MODEL;
+export { MISSING_GEMINI_KEY_ERROR };
+export const DEFAULT_PROXY_URL = "";
+export const DEFAULT_TIMEOUT_MS = 12000;
+export const DEFAULT_MAX_RETRIES = 1;
+export const DEFAULT_RETRY_DELAY_MS = 300;
 
 export const STORAGE_KEYS = {
   VAULT_ENTRIES: "vaultEntries",
   ONBOARDING_DISMISSED: "onboardingDismissed",
-  API_KEY: "sarvamApiKey",
-  PROXY_URL: "sarvamProxyUrl",
-  VOICE_READBACK: "voiceReadbackEnabled",
-  SELECTED_PET: "selectedPet",
-  PET_SLEEPING: "petSleeping",
-  COMPANION_ENABLED: "companionEnabled",
-  AUTO_GREET: "autoGreetEnabled"
+  API_KEY: "geminiApiKey",
+  PROXY_URL: "geminiProxyUrl",
+  MODEL: "geminiModel",
+  TONE: "draftTone"
 };
 
 /**
- * Resolves the target endpoint and headers for Sarvam endpoints (BYOK or optional proxy).
- * @param {{ apiKey?: string, proxyUrl?: string, defaultEndpoint?: string, servicePath?: string, includeJsonContentType?: boolean }} config
- * @returns {{ endpoint: string, headers: Record<string, string>, mode: "proxy"|"byok" }}
+ * Redacts API keys, tokens, and header credentials before surfacing any error message.
  */
-export function resolveSarvamTransport({
+export function sanitizeErrorMessage(message) {
+  return String(message || "Request failed.")
+    .replace(/\bAIza[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
+    .replace(/\bsk[_-][A-Za-z0-9_-]{6,}\b/gi, "[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{6,}/gi, "Bearer [REDACTED]")
+    .replace(/\bx-goog-api-key\s*[:=]\s*\S+/gi, "x-goog-api-key: [REDACTED]")
+    .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
+}
+
+/**
+ * Resolves the Gemini `generateContent` endpoint and headers for BYOK or optional proxy.
+ * @param {{ apiKey?: string, proxyUrl?: string, model?: string }} config
+ */
+export function resolveGeminiTransport({
   apiKey = "",
   proxyUrl = "",
-  defaultEndpoint = SARVAM_CHAT_ENDPOINT,
-  servicePath = "",
-  includeJsonContentType = true
+  model = GEMINI_MODEL
 } = {}) {
   const cleanProxy = String(proxyUrl || "").trim();
   const cleanKey = String(apiKey || "").trim();
+  const { model: cleanModel } = normalizeGeminiModel(model);
 
   if (cleanProxy) {
     if (!/^https?:\/\//i.test(cleanProxy)) {
       throw new Error("Proxy URL must start with http:// or https://.");
     }
-    let endpoint = cleanProxy;
-    if (servicePath) {
-      const parsed = new URL(cleanProxy);
-      if (parsed.pathname === "/" || parsed.pathname === "/v1/chat/completions") {
-        endpoint = `${parsed.origin}/${servicePath.replace(/^\/+/, "")}`;
-      }
-    }
-    const headers = includeJsonContentType ? { "Content-Type": "application/json" } : {};
-    if (cleanKey) headers["api-subscription-key"] = cleanKey;
-    return { endpoint, headers, mode: "proxy" };
+    const headers = { "Content-Type": "application/json" };
+    if (cleanKey) headers["x-goog-api-key"] = cleanKey;
+    return {
+      endpoint: cleanProxy,
+      headers,
+      mode: "proxy",
+      model: cleanModel
+    };
   }
 
   if (!cleanKey) {
-    throw new Error("No Sarvam API key or proxy URL configured.");
+    throw new Error(MISSING_GEMINI_KEY_ERROR);
   }
 
-  const headers = includeJsonContentType ? { "Content-Type": "application/json" } : {};
-  headers["api-subscription-key"] = cleanKey;
-
   return {
-    endpoint: defaultEndpoint,
-    headers,
-    mode: "byok"
+    endpoint: `${GEMINI_API_BASE}/${encodeURIComponent(cleanModel)}:generateContent`,
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": cleanKey
+    },
+    mode: "byok",
+    model: cleanModel
   };
 }
 
 function extractSafeErrorDetail(json, rawText) {
   const candidate =
     json?.error?.message ??
-    json?.detail?.message ??
-    (typeof json?.detail === "string" ? json.detail : "") ??
     json?.message ??
     rawText ??
     "";
   const cleaned = sanitizeErrorMessage(candidate).replace(/\s+/g, " ").trim();
-  return cleaned && cleaned !== "Request failed." ? cleaned : "";
+  return cleaned && cleaned !== "Request failed." ? cleaned.slice(0, 180) : "";
 }
 
-/**
- * Returns generic, secret-free error messages for upstream HTTP failures.
- */
 function formatSafeApiError(status, detail = "") {
+  if (
+    status === 404 ||
+    /\b(no\s+longer\s+available|deprecated|not\s+found\s+for\s+API\s+version)\b/i.test(detail)
+  ) {
+    return `Gemini API error (${status}): Model unavailable or deprecated. Switch to ${GEMINI_MODEL} in Settings.`;
+  }
+  if (status === 400 && detail) {
+    return `Gemini API error (400): ${detail}`;
+  }
   if (status === 401 || status === 403) {
-    return `Sarvam API error (${status}): Authentication failed. Verify your local BYOK key.`;
+    return `Gemini API error (${status}): Invalid or unauthorized BYOK key.`;
   }
   if (status === 429) {
-    return "Sarvam API error (429): Rate limit exceeded. Try again shortly.";
+    return "Gemini API error (429): Rate limit exceeded. Try again shortly.";
   }
   if (status >= 500) {
-    return `Sarvam API error (${status}): Service temporarily unavailable.`;
+    return `Gemini API error (${status}): Service temporarily unavailable.`;
   }
   return detail
-    ? `Sarvam API error (${status}): ${detail}`
-    : `Sarvam API error (${status}): Request rejected.`;
+    ? `Gemini API error (${status}): ${detail}`
+    : `Gemini API error (${status}): Request rejected.`;
 }
 
-function sanitizeErrorMessage(message) {
-  return String(message || "Request failed.")
-    .replace(/\bsk[_-][A-Za-z0-9_-]{6,}\b/gi, "[REDACTED]")
-    .replace(/\bBearer\s+[A-Za-z0-9._-]{6,}/gi, "Bearer [REDACTED]")
-    .replace(/\bapi-subscription-key\s*[:=]\s*\S+/gi, "api-subscription-key: [REDACTED]")
-    .slice(0, 180);
+function isRetryableStatus(status) {
+  return status === 429 || (status >= 500 && status <= 599);
 }
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isRetryableStatus(status) {
-  return status === 429 || (status >= 500 && status < 600);
-}
-
-/**
- * Performs a fetch call with an explicit AbortController timeout and bounded retry/backoff on 429/5xx.
- */
-async function postRequestWithTimeout(
+async function postJsonWithTimeout(
   url,
   headers,
-  rawBody,
+  body,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   fetchImpl = fetch,
   { maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS } = {}
@@ -151,7 +151,7 @@ async function postRequestWithTimeout(
       const response = await fetchImpl(url, {
         method: "POST",
         headers,
-        body: rawBody,
+        body: JSON.stringify(body),
         signal: controller.signal
       });
 
@@ -169,9 +169,7 @@ async function postRequestWithTimeout(
         safeErr.nonRetryable = !isRetryableStatus(response.status);
         if (isRetryableStatus(response.status) && attempt < maxRetries) {
           lastError = safeErr;
-          if (retryDelayMs > 0) {
-            await sleep(retryDelayMs * 2 ** attempt);
-          }
+          if (retryDelayMs > 0) await sleep(retryDelayMs * 2 ** attempt);
           continue;
         }
         throw safeErr;
@@ -180,331 +178,62 @@ async function postRequestWithTimeout(
       return json;
     } catch (err) {
       if (err?.name === "AbortError") {
-        lastError = new Error(`Sarvam API request timed out after ${timeoutMs}ms.`);
+        lastError = new Error(`Gemini request timed out after ${timeoutMs}ms.`);
       } else {
         lastError = new Error(sanitizeErrorMessage(err?.message));
         lastError.nonRetryable = Boolean(err?.nonRetryable);
       }
-      if (
-        attempt >= maxRetries ||
-        lastError.nonRetryable ||
-        /Authentication failed|Request rejected|Sarvam API error \(4\d\d\)/i.test(lastError.message)
-      ) {
+      if (attempt >= maxRetries || lastError.nonRetryable) {
         throw lastError;
       }
-      if (retryDelayMs > 0) {
-        await sleep(retryDelayMs * 2 ** attempt);
-      }
+      if (retryDelayMs > 0) await sleep(retryDelayMs * 2 ** attempt);
     } finally {
       clearTimeout(timer);
     }
   }
 
-  throw lastError || new Error("Sarvam API request failed.");
-}
-
-function postJsonWithTimeout(url, headers, body, timeoutMs, fetchImpl, retryOptions) {
-  return postRequestWithTimeout(url, headers, JSON.stringify(body), timeoutMs, fetchImpl, retryOptions);
-}
-
-const MIME_EXTENSION_MAP = {
-  "audio/webm": "webm",
-  "audio/wav": "wav",
-  "audio/x-wav": "wav",
-  "audio/wave": "wav",
-  "audio/mpeg": "mp3",
-  "audio/mp3": "mp3",
-  "audio/ogg": "ogg",
-  "audio/opus": "ogg",
-  "audio/mp4": "m4a",
-  "audio/m4a": "m4a",
-  "audio/aac": "aac",
-  "audio/flac": "flac"
-};
-
-function normalizeAudioMeta(mimeType = "audio/webm", fileName = "voice-note.webm") {
-  const baseMime = String(mimeType || "audio/webm").split(";")[0].trim().toLowerCase() || "audio/webm";
-  const safeMime = MIME_EXTENSION_MAP[baseMime] ? baseMime : "audio/webm";
-  const ext = MIME_EXTENSION_MAP[safeMime] || "webm";
-  const cleanName = String(fileName || `voice-note.${ext}`).replace(/[^A-Za-z0-9._-]/g, "_");
-  const safeName = cleanName.includes(".") ? cleanName.replace(/\.[^.]+$/, `.${ext}`) : `${cleanName}.${ext}`;
-  return { safeMime, safeName };
+  throw lastError || new Error("Gemini API request failed.");
 }
 
 /**
- * Decodes a base64 audio string into a Blob for multipart upload to Saaras.
+ * Verifies Gemini BYOK key or proxy connectivity via a lightweight ping.
  */
-function base64ToBlob(base64, mimeType = "audio/webm") {
-  const clean = String(base64 || "").replace(/^data:[^;]+;base64,/i, "").trim();
-  if (!clean) {
-    throw new Error("Audio payload is empty.");
-  }
-  const binary = atob(clean);
-  if (binary.length === 0) {
-    throw new Error("Audio recording was empty. Speak slightly longer and try again.");
-  }
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mimeType || "audio/webm" });
-}
-
-/**
- * Builds the multipart/form-data request parameters for Sarvam Saaras Speech-to-Text.
- */
-export function buildSarvamSttRequest({
-  audioBase64 = "",
-  mimeType = "audio/webm",
-  fileName = "voice-note.webm",
-  mode = "transcribe",
-  model = SARVAM_STT_MODEL,
-  apiKey = "",
-  proxyUrl = ""
-} = {}) {
-  const { endpoint, headers, mode: transportMode } = resolveSarvamTransport({
+export async function testGeminiConnection(
+  { apiKey = "", proxyUrl = "", model = GEMINI_MODEL, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
+  fetchImpl = fetch
+) {
+  const { endpoint, headers, mode, model: resolvedModel } = resolveGeminiTransport({
     apiKey,
     proxyUrl,
-    defaultEndpoint: SARVAM_STT_ENDPOINT,
-    servicePath: "speech-to-text",
-    includeJsonContentType: false
+    model
   });
 
-  const { safeMime, safeName } = normalizeAudioMeta(mimeType, fileName);
-  const blob = base64ToBlob(audioBase64, safeMime);
-  const formData = new FormData();
-  formData.append("file", blob, safeName);
-  formData.append("model", String(model || SARVAM_STT_MODEL).trim());
-  formData.append("mode", String(mode || "transcribe").trim());
-
-  return { endpoint, headers, formData, transportMode, model: model || SARVAM_STT_MODEL };
-}
-
-/**
- * Transcribes recorded or uploaded audio via Sarvam Saaras (`saaras:v4`).
- */
-export async function transcribeWithSaaras(
-  {
-    audioBase64 = "",
-    mimeType = "audio/webm",
-    fileName = "voice-note.webm",
-    mode = "transcribe",
-    model = SARVAM_STT_MODEL,
-    apiKey = "",
-    proxyUrl = "",
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    maxRetries = 1,
-    retryDelayMs = DEFAULT_RETRY_DELAY_MS
-  } = {},
-  fetchImpl = fetch
-) {
-  const hasTransport = Boolean(String(apiKey || "").trim() || String(proxyUrl || "").trim());
-  if (!hasTransport) {
-    return {
-      ok: false,
-      fallback: "manual-text",
-      error: "Configure a Sarvam API key or proxy URL in Settings to enable Saaras voice transcription."
-    };
-  }
-
-  try {
-    const req = buildSarvamSttRequest({
-      audioBase64,
-      mimeType,
-      fileName,
-      mode,
-      model,
-      apiKey,
-      proxyUrl
-    });
-
-    const data = await postRequestWithTimeout(
-      req.endpoint,
-      req.headers,
-      req.formData,
-      timeoutMs,
-      fetchImpl,
-      { maxRetries, retryDelayMs }
-    );
-
-    const transcript = String(data?.transcript ?? data?.text ?? "").trim();
-    if (!transcript) {
-      throw new Error("Saaras returned an empty transcript.");
-    }
-
-    return {
-      ok: true,
-      mode: req.transportMode,
-      model: req.model,
-      transcript,
-      languageCode: String(data?.language_code || "")
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      fallback: "manual-text",
-      error: sanitizeErrorMessage(err?.message || "Saaras transcription failed.")
-    };
-  }
-}
-
-/**
- * Builds the JSON request parameters for Sarvam Bulbul Text-to-Speech.
- */
-export function buildSarvamTtsRequest({
-  text = "",
-  targetLanguageCode = "",
-  speaker = SARVAM_TTS_SPEAKER,
-  model = SARVAM_TTS_MODEL,
-  pace = 1.0,
-  apiKey = "",
-  proxyUrl = ""
-} = {}) {
-  const cleanText = String(text || "").trim().slice(0, 2500);
-  if (!cleanText) {
-    throw new Error("No text provided for Bulbul speech synthesis.");
-  }
-
-  const resolvedLang =
-    String(targetLanguageCode || "").trim() ||
-    (/[\u0C00-\u0C7F]/.test(cleanText) ? "te-IN" : "en-IN");
-
-  const { endpoint, headers, mode: transportMode } = resolveSarvamTransport({
-    apiKey,
-    proxyUrl,
-    defaultEndpoint: SARVAM_TTS_ENDPOINT,
-    servicePath: "text-to-speech",
-    includeJsonContentType: true
-  });
-
-  const body = {
-    text: cleanText,
-    target_language_code: resolvedLang,
-    speaker: speaker || SARVAM_TTS_SPEAKER,
-    model: model || SARVAM_TTS_MODEL,
-    pace: Number.isFinite(Number(pace)) ? Number(pace) : 1.0,
-    enable_preprocessing: true,
-    output_audio_codec: "wav"
-  };
-
-  return { endpoint, headers, body, transportMode, model: body.model };
-}
-
-/**
- * Synthesizes confirmation speech via Sarvam Bulbul (`bulbul:v3`) with browser-TTS fallback metadata.
- */
-export async function synthesizeWithBulbul(
-  {
-    text = "",
-    targetLanguageCode = "",
-    speaker = SARVAM_TTS_SPEAKER,
-    model = SARVAM_TTS_MODEL,
-    pace = 1.0,
-    apiKey = "",
-    proxyUrl = "",
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    maxRetries = 1,
-    retryDelayMs = DEFAULT_RETRY_DELAY_MS
-  } = {},
-  fetchImpl = fetch
-) {
-  const hasTransport = Boolean(String(apiKey || "").trim() || String(proxyUrl || "").trim());
-  if (!hasTransport) {
-    return {
-      ok: false,
-      fallback: "browser-speech",
-      error: "No Sarvam key configured; falling back to local browser speech."
-    };
-  }
-
-  try {
-    const req = buildSarvamTtsRequest({
-      text,
-      targetLanguageCode,
-      speaker,
-      model,
-      pace,
-      apiKey,
-      proxyUrl
-    });
-
-    const data = await postJsonWithTimeout(
-      req.endpoint,
-      req.headers,
-      req.body,
-      timeoutMs,
-      fetchImpl,
-      { maxRetries, retryDelayMs }
-    );
-
-    const audioBase64 = Array.isArray(data?.audios) ? String(data.audios[0] || "").trim() : "";
-    if (!audioBase64) {
-      throw new Error("Bulbul returned no audio payload.");
-    }
-
-    return {
-      ok: true,
-      mode: req.transportMode,
-      model: req.model,
-      mimeType: "audio/wav",
-      audioBase64,
-      audioDataUrl: `data:audio/wav;base64,${audioBase64}`
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      fallback: "browser-speech",
-      error: sanitizeErrorMessage(err?.message || "Bulbul synthesis failed.")
-    };
-  }
-}
-
-/**
- * Tests connectivity to Sarvam 105B (or configured proxy) with a minimal prompt.
- */
-export async function testSarvamConnection(
-  {
-    apiKey = "",
-    proxyUrl = "",
-    timeoutMs = 10000,
-    maxRetries = 1,
-    retryDelayMs = DEFAULT_RETRY_DELAY_MS
-  } = {},
-  fetchImpl = fetch
-) {
   const startedAt = Date.now();
-  const { endpoint, headers, mode } = resolveSarvamTransport({ apiKey, proxyUrl });
-
   const data = await postJsonWithTimeout(
     endpoint,
     headers,
     {
-      model: SARVAM_MODEL,
-      messages: [{ role: "user", content: 'Reply with {"status":"ok"}' }],
-      temperature: 0,
-      max_tokens: 32
+      contents: [{ role: "user", parts: [{ text: "Reply with OK." }] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 16 }
     },
     timeoutMs,
     fetchImpl,
-    { maxRetries, retryDelayMs }
+    { maxRetries: 0 }
   );
 
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string" && !data?.choices) {
-    throw new Error("Unexpected response shape from endpoint.");
+  const text = extractGeminiResponseText(data);
+  if (!text && !Array.isArray(data?.candidates)) {
+    throw new Error("Unexpected response shape from Gemini endpoint.");
   }
 
   return {
     ok: true,
     mode,
-    model: SARVAM_MODEL,
+    model: resolvedModel,
     latencyMs: Date.now() - startedAt
   };
 }
 
-/**
- * Normalizes scanned field metadata so prompt & fallback matchers share consistent hints.
- */
 function normalizeSafeFields(fields) {
   if (!Array.isArray(fields)) return [];
   return fields
@@ -528,29 +257,49 @@ function normalizeSafeFields(fields) {
 }
 
 /**
- * Plans form autofill using Sarvam 105B when configured, with retry/backoff,
- * strict JSON validation, and automatic local fallback on API/parse failure.
+ * Fast `<20s` form planner: populates Verified Vault Facts locally first, then optionally calls
+ * Gemini BYOK only for missing/open-ended fields or targeted answer regeneration.
  */
-export async function planFillWithSarvam(
+export async function planFillWithGemini(
   {
     fields = [],
     vaultEntries = [],
     profileVaultText = "",
     gapInstruction = "",
-    pet = "panda",
-    situation = "",
+    tone = "concise",
+    answerPreferences = null,
+    existingFills = [],
+    targetFieldId = "",
+    forceGemini = false,
     apiKey = "",
     proxyUrl = "",
+    model = GEMINI_MODEL,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxRetries = DEFAULT_MAX_RETRIES,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS
-  },
+  } = {},
   fetchImpl = fetch
 ) {
   const safeFields = normalizeSafeFields(fields);
-  const safePet = VALID_PETS.includes(pet) ? pet : "panda";
-  const detectedTone = detectUserTone(gapInstruction);
-  const resolvedSituation = situation || (safeFields.length >= 6 ? "long-form" : "standard");
+  const safeFieldIdSet = new Set(safeFields.map((f) => f.id));
+  const safeExistingFills = Array.isArray(existingFills)
+    ? existingFills
+        .filter(
+          (item) =>
+            item &&
+            typeof item.id === "string" &&
+            safeFieldIdSet.has(item.id) &&
+            item.value != null &&
+            String(item.value).trim() !== "" &&
+            !isSensitiveText(item.value)
+        )
+        .map((item) => ({
+          id: item.id,
+          value: String(item.value).trim(),
+          trust: item.trust === "verified" ? "verified" : "draft",
+          source: item.source || "draft"
+        }))
+    : [];
 
   const structuredText = vaultEntriesToText(vaultEntries);
   const combinedVault = [structuredText, String(profileVaultText || "").trim()]
@@ -558,75 +307,92 @@ export async function planFillWithSarvam(
     .join("\n")
     .trim();
 
+  const resolvedPrefs = parseAnswerPreferences({
+    tone,
+    customInstructions: gapInstruction,
+    answerPreferences
+  });
+
+  const localPlan = buildLocalPreviewPlan({
+    fields: safeFields,
+    profileVault: combinedVault,
+    gapInstruction: resolvedPrefs.customInstructions,
+    existingFills: safeExistingFills
+  });
+
+  const needsGeminiDraft =
+    Boolean(targetFieldId) ||
+    forceGemini ||
+    localPlan.missing.length > 0 ||
+    (Boolean(resolvedPrefs.customInstructions) &&
+      parseGapNotes(resolvedPrefs.customInstructions).pairs.length === 0);
+
   const hasTransport = Boolean(String(apiKey || "").trim() || String(proxyUrl || "").trim());
-  if (!hasTransport || safeFields.length === 0) {
-    const plan = buildLocalPreviewPlan({
-      fields: safeFields,
-      profileVault: combinedVault,
-      gapInstruction,
-      pet: safePet,
-      situation: resolvedSituation
-    });
-    return { ok: true, source: "local-matcher", plan };
+
+  if (safeFields.length === 0 || !needsGeminiDraft) {
+    return {
+      ok: true,
+      source: "vault-local",
+      plan: localPlan
+    };
+  }
+
+  if (!hasTransport) {
+    if (Boolean(targetFieldId) || forceGemini) {
+      return {
+        ok: false,
+        missingApiKey: true,
+        error: MISSING_GEMINI_KEY_ERROR,
+        plan: localPlan
+      };
+    }
+    return {
+      ok: true,
+      source: "vault-local",
+      missingApiKey: true,
+      error: MISSING_GEMINI_KEY_ERROR,
+      plan: localPlan
+    };
   }
 
   try {
-    const { endpoint, headers, mode } = resolveSarvamTransport({ apiKey, proxyUrl });
-    const payload = buildSarvamMappingPayload({
-      fields: safeFields,
-      profileVault: combinedVault,
-      userInstruction: gapInstruction,
-      pet: safePet,
-      situation: resolvedSituation,
-      tone: detectedTone
+    const { endpoint, headers, mode, model: resolvedModel } = resolveGeminiTransport({
+      apiKey,
+      proxyUrl,
+      model
     });
 
-    const messages = [
-      { role: "system", content: String(SYSTEM_PROMPT).trim() },
-      { role: "user", content: String(payload).trim() }
-    ].filter((m) => m.role && m.content);
+    const targetIds = targetFieldId
+      ? new Set([targetFieldId])
+      : new Set(localPlan.missing.map((m) => m.id));
+    const fieldsForGemini =
+      targetIds.size > 0 ? safeFields.filter((f) => targetIds.has(f.id)) : safeFields;
+
+    const reqBody = buildGeminiMappingRequestBody({
+      fields: fieldsForGemini,
+      profileVault: combinedVault,
+      userInstruction: resolvedPrefs.customInstructions,
+      tone: resolvedPrefs.tone,
+      answerPreferences: resolvedPrefs,
+      existingFills: safeExistingFills,
+      targetFieldId
+    });
 
     const data = await postJsonWithTimeout(
       endpoint,
       headers,
-      {
-        model: SARVAM_MODEL,
-        messages,
-        temperature: 0.2,
-        max_tokens: 4096
-      },
+      reqBody,
       timeoutMs,
       fetchImpl,
       { maxRetries, retryDelayMs }
     );
 
-    const message = data?.choices?.[0]?.message || {};
-    let parsed = null;
-    const primaryText = typeof message.content === "string" ? message.content : "";
-    const reasoningText = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
-    try {
-      parsed = parseMappingResponse(primaryText);
-    } catch (primaryErr) {
-      if (reasoningText.trim()) {
-        parsed = parseMappingResponse(reasoningText);
-      } else {
-        throw primaryErr;
-      }
-    }
+    const rawText = extractGeminiResponseText(data);
+    const parsed = parseMappingResponse(rawText);
 
-    const localPlan = buildLocalPreviewPlan({
-      fields: safeFields,
-      profileVault: combinedVault,
-      gapInstruction,
-      pet: safePet,
-      situation: resolvedSituation
-    });
-
-    // Filter out any IDs that were not part of the safe scanned field list, low confidence, or cross-field bleed.
     const allowedFieldMap = new Map(safeFields.map((f) => [f.id, f]));
-    const { pairs: gapPairs } = parseGapNotes(gapInstruction);
     const vaultFacts = parseVaultFacts(combinedVault);
-    const cleanGapText = String(gapInstruction || "").trim().toLowerCase();
+    const { pairs: gapPairs } = parseGapNotes(gapInstruction);
     const personalNameVals = new Set(
       [
         vaultFacts.name,
@@ -636,23 +402,13 @@ export async function planFillWithSarvam(
         .map((v) => String(v).trim().toLowerCase())
     );
 
-    const modelFilled = parsed.filled
+    const geminiItems = parsed.filled
       .filter((item) => {
-        if (!allowedFieldMap.has(item.id) || item.confidence < 0.6) return false;
+        if (!allowedFieldMap.has(item.id) || item.confidence < 0.55) return false;
+        if (isSensitiveText(item.value)) return false;
         const field = allowedFieldMap.get(item.id);
         const labelHint = `${field?.label || ""} ${field?.placeholder || ""}`.toLowerCase();
         const valNorm = String(item.value || "").trim().toLowerCase();
-
-        // Prevent raw spoken sentence from bleeding into non-textarea fields.
-        if (
-          field?.tag !== "textarea" &&
-          field?.tag !== "contenteditable" &&
-          gapPairs.length > 0 &&
-          valNorm === cleanGapText
-        ) {
-          return false;
-        }
-        // Prevent personal name from bleeding into Company Name / Father's Name / Project Name unless explicitly stated.
         if (
           isNonPersonalNameHint(labelHint) &&
           personalNameVals.has(valNorm) &&
@@ -663,87 +419,326 @@ export async function planFillWithSarvam(
         return true;
       })
       .map((item) => ({
-        ...item,
-        label: allowedFieldMap.get(item.id)?.label || item.id
+        id: item.id,
+        label: allowedFieldMap.get(item.id)?.label || item.id,
+        value: item.value,
+        confidence: item.confidence,
+        source: "gemini",
+        trust: "draft"
       }));
 
-    if (modelFilled.length === 0 && localPlan.filled.length > 0) {
-      return {
-        ok: true,
-        source: "fallback-local",
-        fallbackReason: "Model returned empty fills; applied local field matcher.",
-        plan: localPlan
-      };
-    }
-
-    // Merge explicit gap/voice matches if the model missed them.
-    const safeFilled = [...modelFilled];
-    const modelFilledIds = new Set(safeFilled.map((i) => i.id));
+    // Merge: when regenerating targetFieldId, preserve existing user edits on all other fields;
+    // otherwise prefer Verified Vault facts for untouched fields and merge Gemini drafts.
+    const existingById = new Map(safeExistingFills.map((item) => [item.id, item]));
+    const mergedById = new Map();
     for (const localItem of localPlan.filled) {
-      if (localItem.source === "gap" && !modelFilledIds.has(localItem.id)) {
-        safeFilled.push(localItem);
-        modelFilledIds.add(localItem.id);
+      if (targetFieldId && localItem.id === targetFieldId) continue;
+      if (targetFieldId && existingById.has(localItem.id)) {
+        const edited = existingById.get(localItem.id);
+        mergedById.set(localItem.id, {
+          ...localItem,
+          value: edited.value,
+          trust: edited.trust || localItem.trust,
+          source: edited.source || localItem.source
+        });
+      } else {
+        mergedById.set(localItem.id, localItem);
+      }
+    }
+    if (targetFieldId) {
+      for (const prevItem of safeExistingFills) {
+        if (prevItem.id !== targetFieldId && !mergedById.has(prevItem.id)) {
+          mergedById.set(prevItem.id, {
+            ...prevItem,
+            label: allowedFieldMap.get(prevItem.id)?.label || prevItem.id
+          });
+        }
+      }
+    }
+    for (const draftItem of geminiItems) {
+      if (targetFieldId && draftItem.id !== targetFieldId) continue;
+      if (!mergedById.has(draftItem.id) || targetFieldId === draftItem.id) {
+        mergedById.set(draftItem.id, draftItem);
       }
     }
 
-    const filledIds = new Set(safeFilled.map((i) => i.id));
-    const safeMissing = safeFields
+    const combinedFilled = safeFields
+      .filter((f) => mergedById.has(f.id))
+      .map((f) => mergedById.get(f.id));
+
+    const filledIds = new Set(combinedFilled.map((i) => i.id));
+    const combinedMissing = safeFields
       .filter((f) => !filledIds.has(f.id))
       .map((f) => {
         const modelMissing = parsed.missing.find((m) => m.id === f.id);
         return {
           id: f.id,
           label: f.label || f.id,
-          reason: modelMissing?.reason || "Not available in Profile Vault or gap note.",
-          question: modelMissing?.question || `Please provide ${f.label || f.id}.`
+          reason: modelMissing?.reason || "Not available in Profile Vault.",
+          question: modelMissing?.question || `Enter or draft "${f.label || f.id}".`
         };
       });
 
-    const fallbackAdaptive = buildAdaptiveCompanionReply({
-      pet: safePet,
-      fieldsCount: safeFields.length,
-      filled: safeFilled,
-      filledCount: safeFilled.length,
-      missing: safeMissing,
-      situation: resolvedSituation,
-      userText: gapInstruction
-    });
-
-    const hasCustomLine =
-      parsed.companionLine && parsed.companionLine !== parsed.voice_summary;
+    const verifiedFacts = combinedFilled.filter((i) => i.trust === "verified");
+    const llmDrafts = combinedFilled.filter((i) => i.trust !== "verified");
 
     return {
       ok: true,
-      source: mode === "proxy" ? "sarvam-105b-proxy" : "sarvam-105b",
+      source: mode === "proxy" ? "gemini-proxy" : "gemini-byok",
+      model: resolvedModel,
       plan: {
-        filled: safeFilled,
-        fills: safeFilled,
-        missing: safeMissing,
-        voice_summary: parsed.voice_summary,
-        companionMood: parsed.companionMood || fallbackAdaptive.companionMood,
-        companionLine: hasCustomLine ? parsed.companionLine : fallbackAdaptive.companionLine
+        filled: combinedFilled,
+        fills: combinedFilled,
+        verifiedFacts,
+        llmDrafts,
+        missing: combinedMissing,
+        summary:
+          parsed.summary ||
+          `${verifiedFacts.length} verified, ${llmDrafts.length} Gemini draft(s); ${combinedMissing.length} missing.`
       }
     };
   } catch (err) {
-    const fallbackPlan = buildLocalPreviewPlan({
-      fields: safeFields,
-      profileVault: combinedVault,
-      gapInstruction,
-      pet: safePet,
-      situation: resolvedSituation
-    });
     return {
       ok: true,
       source: "fallback-local",
-      fallbackReason: sanitizeErrorMessage(err?.message || "Sarvam request failed."),
-      plan: fallbackPlan
+      fallbackReason: sanitizeErrorMessage(err?.message || "Gemini drafting unavailable."),
+      plan: localPlan
+    };
+  }
+}
+
+/**
+ * Single visible screenshot fallback for blocked pages or forms inside iframes.
+ * Captures one frame and extracts questions + draft answers into the scrollable panel for Copy & Paste.
+ */
+export async function captureAndExtractQuestions(
+  {
+    imageDataUrl = "",
+    vaultEntries = [],
+    profileVaultText = "",
+    userInstruction = "",
+    tone = "concise",
+    answerPreferences = null,
+    apiKey = "",
+    proxyUrl = "",
+    model = GEMINI_MODEL,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    maxRetries = DEFAULT_MAX_RETRIES,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS
+  } = {},
+  fetchImpl = fetch
+) {
+  const structuredText = vaultEntriesToText(vaultEntries);
+  const combinedVault = [structuredText, String(profileVaultText || "").trim()]
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+
+  const hasTransport = Boolean(String(apiKey || "").trim() || String(proxyUrl || "").trim());
+  if (!hasTransport) {
+    return {
+      ok: false,
+      missingApiKey: true,
+      fallback: "vault-snippets",
+      error: MISSING_GEMINI_KEY_ERROR,
+      questions: vaultEntries
+        .filter((e) => e && e.enabled !== false && e.value && !isSensitiveText(`${e.label} ${e.value}`))
+        .map((e) => ({ label: e.label, draft: e.value, needsReview: false }))
+    };
+  }
+
+  const dataUrlMatch = String(imageDataUrl || "").match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+  const mimeType = dataUrlMatch ? dataUrlMatch[1] : "image/png";
+  const imageBase64 = dataUrlMatch ? dataUrlMatch[2] : String(imageDataUrl || "").trim();
+
+  if (!imageBase64) {
+    return { ok: false, error: "Could not capture visible tab screenshot.", questions: [] };
+  }
+
+  try {
+    const { endpoint, headers, mode, model: resolvedModel } = resolveGeminiTransport({
+      apiKey,
+      proxyUrl,
+      model
+    });
+
+    const reqBody = buildGeminiScreenshotRequestBody({
+      imageBase64,
+      mimeType,
+      profileVault: combinedVault,
+      userInstruction,
+      tone,
+      answerPreferences
+    });
+
+    const data = await postJsonWithTimeout(
+      endpoint,
+      headers,
+      reqBody,
+      timeoutMs,
+      fetchImpl,
+      { maxRetries, retryDelayMs }
+    );
+
+    const parsed = parseScreenshotResponse(extractGeminiResponseText(data));
+    const safeQuestions = parsed.questions.filter(
+      (q) => !isSensitiveText(`${q.label} ${q.draft}`)
+    );
+
+    return {
+      ok: true,
+      source: mode === "proxy" ? "gemini-proxy" : "gemini-byok",
+      model: resolvedModel,
+      questions: safeQuestions,
+      summary: parsed.summary
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(err?.message || "Screenshot extraction failed."),
+      questions: []
+    };
+  }
+}
+
+/**
+ * Extracts non-sensitive profile facts from an uploaded résumé/document using Gemini BYOK,
+ * falling back deterministically for plain text when offline/unconfigured.
+ */
+export async function extractProfileFromDocument(
+  {
+    textContent = "",
+    fileBase64 = "",
+    mimeType = "text/plain",
+    apiKey = "",
+    proxyUrl = "",
+    model = GEMINI_MODEL,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    maxRetries = DEFAULT_MAX_RETRIES,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS
+  } = {},
+  fetchImpl = fetch
+) {
+  const cleanText = String(textContent || "").trim();
+  const cleanB64 = String(fileBase64 || "").replace(/^data:[^;]+;base64,/i, "").trim();
+
+  if (!cleanText && !cleanB64) {
+    return { ok: false, error: "Please upload a file or paste text first.", entries: [] };
+  }
+
+  const localExtractFromText = (rawText) => {
+    const facts = parseVaultFacts(rawText);
+    const ordered = [];
+    const seen = new Set();
+    const pushIfSafe = (label, value) => {
+      const cleanLbl = String(label || "").trim();
+      const cleanVal = String(value || "").trim();
+      if (!cleanLbl || !cleanVal) return;
+      if (isSensitiveText(`${cleanLbl} ${cleanVal}`)) return;
+      const key = cleanLbl.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      ordered.push({ label: cleanLbl, value: cleanVal });
+    };
+
+    for (const pair of facts._customPairs || []) {
+      const title = pair.key.replace(/\b\w/g, (c) => c.toUpperCase());
+      pushIfSafe(title, pair.value);
+    }
+    if (facts.name) pushIfSafe("Name", facts.name);
+    if (facts.age) pushIfSafe("Age", facts.age);
+    if (facts.email) pushIfSafe("Email", facts.email);
+    if (facts.phone) pushIfSafe("Phone", facts.phone);
+    if (facts.education) pushIfSafe("College", facts.education);
+    if (facts.role) pushIfSafe("Role", facts.role);
+    if (facts.skills) pushIfSafe("Skills", facts.skills);
+    if (facts.projects) pushIfSafe("Projects", facts.projects);
+    if (facts.links) pushIfSafe("Links", facts.links);
+    if (facts.location) pushIfSafe("Location", facts.location);
+    if (facts.bio) pushIfSafe("Bio", facts.bio);
+    return ordered;
+  };
+
+  const hasTransport = Boolean(String(apiKey || "").trim() || String(proxyUrl || "").trim());
+  if (!hasTransport) {
+    if (cleanText) {
+      const localEntries = localExtractFromText(cleanText);
+      return {
+        ok: true,
+        source: "local-text",
+        entries: localEntries,
+        summary:
+          localEntries.length > 0
+            ? `Found ${localEntries.length} detail(s) locally. Review before saving.`
+            : 'No structured details detected—use "+ Add Field" or connect Gemini AI.'
+      };
+    }
+    return {
+      ok: false,
+      error: "Connect your Gemini API key in Step 1 to read PDF/binary files, or paste text instead.",
+      entries: []
+    };
+  }
+
+  try {
+    const { endpoint, headers, mode, model: resolvedModel } = resolveGeminiTransport({
+      apiKey,
+      proxyUrl,
+      model
+    });
+
+    const reqBody = buildGeminiDocumentImportBody({
+      textContent: cleanText,
+      fileBase64: cleanB64,
+      mimeType
+    });
+
+    const data = await postJsonWithTimeout(
+      endpoint,
+      headers,
+      reqBody,
+      timeoutMs,
+      fetchImpl,
+      { maxRetries, retryDelayMs }
+    );
+
+    const parsed = parseDocumentImportResponse(extractGeminiResponseText(data));
+    const safeEntries = parsed.entries.filter(
+      (item) => !isSensitiveText(`${item.label} ${item.value}`)
+    );
+
+    return {
+      ok: true,
+      source: mode === "proxy" ? "gemini-proxy" : "gemini-byok",
+      model: resolvedModel,
+      entries: safeEntries,
+      skippedSensitive: parsed.skippedSensitive + (parsed.entries.length - safeEntries.length),
+      summary: parsed.summary
+    };
+  } catch (err) {
+    if (cleanText) {
+      const localEntries = localExtractFromText(cleanText);
+      if (localEntries.length > 0) {
+        return {
+          ok: true,
+          source: "local-text-fallback",
+          fallbackReason: sanitizeErrorMessage(err?.message || "Gemini unavailable."),
+          entries: localEntries,
+          summary: `Extracted ${localEntries.length} detail(s) locally.`
+        };
+      }
+    }
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(err?.message || "Could not read document."),
+      entries: []
     };
   }
 }
 
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
   chrome.runtime.onInstalled.addListener(() => {
-    console.info("PaniDone MV3 service worker ready.");
+    console.info("PaniDone MV3 service worker ready (Gemini BYOK + Local Vault).");
   });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -753,227 +748,128 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
 
     const isSameExtension =
       !sender?.id || !chrome.runtime?.id || sender.id === chrome.runtime.id;
+    const isExtensionUiOnly = !sender?.tab && isSameExtension;
 
-    // Test connection remains strictly extension-UI only (never callable from tab content scripts).
     if (msg.type === "PD_TEST_CONNECTION") {
-      if (sender?.tab || !isSameExtension) {
+      if (!isExtensionUiOnly) {
         sendResponse({ ok: false, error: "Unauthorized message sender." });
         return false;
       }
       chrome.storage.local
-        .get([STORAGE_KEYS.API_KEY, STORAGE_KEYS.PROXY_URL])
-        .then((stored) =>
-          testSarvamConnection({
+        .get([STORAGE_KEYS.API_KEY])
+        .then(async (stored) => {
+          return testGeminiConnection({
             apiKey: msg.apiKey ?? stored[STORAGE_KEYS.API_KEY] ?? "",
-            proxyUrl: msg.proxyUrl ?? stored[STORAGE_KEYS.PROXY_URL] ?? ""
-          })
-        )
-        .then((result) => sendResponse(result))
-        .catch((err) => sendResponse({ ok: false, error: sanitizeErrorMessage(err?.message || "Connection test failed.") }));
-      return true;
-    }
-
-    if (msg.type === "PD_GET_COMPANION_PREFS") {
-      if (!isSameExtension) {
-        sendResponse({ ok: false, error: "Unauthorized message sender." });
-        return false;
-      }
-      chrome.storage.local
-        .get([
-          STORAGE_KEYS.SELECTED_PET,
-          STORAGE_KEYS.PET_SLEEPING,
-          STORAGE_KEYS.COMPANION_ENABLED,
-          STORAGE_KEYS.VOICE_READBACK,
-          STORAGE_KEYS.AUTO_GREET,
-          STORAGE_KEYS.VAULT_ENTRIES
-        ])
-        .then((stored) => {
-          const entries = Array.isArray(stored[STORAGE_KEYS.VAULT_ENTRIES])
-            ? stored[STORAGE_KEYS.VAULT_ENTRIES]
-            : [];
-          const nameEntry = entries.find(
-            (e) =>
-              e &&
-              e.enabled !== false &&
-              /^(full\s*)?name$/i.test(String(e.label || "").trim()) &&
-              !isSensitiveText(e.value)
-          );
-          const greetingName = nameEntry
-            ? String(nameEntry.value || "").trim().split(/\s+/)[0].slice(0, 24)
-            : "";
-          sendResponse({
-            ok: true,
-            selectedPet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
-              ? stored[STORAGE_KEYS.SELECTED_PET]
-              : null,
-            resolvedPet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
-              ? stored[STORAGE_KEYS.SELECTED_PET]
-              : "panda",
-            petSleeping: Boolean(stored[STORAGE_KEYS.PET_SLEEPING]),
-            companionEnabled: stored[STORAGE_KEYS.COMPANION_ENABLED] !== false,
-            voiceReadbackEnabled: stored[STORAGE_KEYS.VOICE_READBACK] !== false,
-            autoGreetEnabled: Boolean(stored[STORAGE_KEYS.AUTO_GREET]),
-            greetingName
+            proxyUrl: DEFAULT_PROXY_URL,
+            model: GEMINI_MODEL
           });
         })
-        .catch(() => sendResponse({ ok: false, error: "Failed to load companion preferences." }));
+        .then((result) => sendResponse(result))
+        .catch((err) =>
+          sendResponse({ ok: false, error: sanitizeErrorMessage(err?.message || "Connection test failed.") })
+        );
       return true;
     }
 
-    if (msg.type === "PD_SET_COMPANION_PREFS") {
-      if (!isSameExtension) {
+    if (msg.type === "PD_PLAN_FILL" || msg.type === "PD_REGENERATE_FIELD") {
+      if (!isExtensionUiOnly) {
         sendResponse({ ok: false, error: "Unauthorized message sender." });
         return false;
       }
-      const updates = {};
-      if (VALID_PETS.includes(msg.selectedPet)) {
-        updates[STORAGE_KEYS.SELECTED_PET] = msg.selectedPet;
-      }
-      if (typeof msg.petSleeping === "boolean") {
-        updates[STORAGE_KEYS.PET_SLEEPING] = msg.petSleeping;
-      }
-      if (typeof msg.companionEnabled === "boolean") {
-        updates[STORAGE_KEYS.COMPANION_ENABLED] = msg.companionEnabled;
-      }
-      if (typeof msg.autoGreetEnabled === "boolean") {
-        updates[STORAGE_KEYS.AUTO_GREET] = msg.autoGreetEnabled;
-      }
-
       chrome.storage.local
-        .set(updates)
-        .then(() =>
-          chrome.storage.local.get([
-            STORAGE_KEYS.SELECTED_PET,
-            STORAGE_KEYS.PET_SLEEPING,
-            STORAGE_KEYS.COMPANION_ENABLED,
-            STORAGE_KEYS.VOICE_READBACK,
-            STORAGE_KEYS.AUTO_GREET
-          ])
-        )
-        .then((stored) => {
-          const prefs = {
-            selectedPet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
-              ? stored[STORAGE_KEYS.SELECTED_PET]
-              : null,
-            resolvedPet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
-              ? stored[STORAGE_KEYS.SELECTED_PET]
-              : "panda",
-            petSleeping: Boolean(stored[STORAGE_KEYS.PET_SLEEPING]),
-            companionEnabled: stored[STORAGE_KEYS.COMPANION_ENABLED] !== false,
-            voiceReadbackEnabled: stored[STORAGE_KEYS.VOICE_READBACK] !== false,
-            autoGreetEnabled: Boolean(stored[STORAGE_KEYS.AUTO_GREET])
-          };
-          // Broadcast updated pet/sleep/visibility state to active tab if available.
-          if (chrome.tabs?.query && chrome.tabs?.sendMessage) {
-            chrome.tabs
-              .query({ active: true, currentWindow: true })
-              .then(([tab]) => {
-                if (tab?.id) {
-                  return chrome.tabs.sendMessage(tab.id, { type: "PD_COMPANION_SYNC", prefs }).catch(() => {});
-                }
-                return null;
-              })
-              .catch(() => {});
-          }
-          sendResponse({ ok: true, prefs });
+        .get([STORAGE_KEYS.VAULT_ENTRIES, STORAGE_KEYS.API_KEY, STORAGE_KEYS.TONE])
+        .then(async (stored) => {
+          return planFillWithGemini({
+            fields: msg.fields,
+            vaultEntries: Array.isArray(msg.vaultEntries)
+              ? msg.vaultEntries
+              : stored[STORAGE_KEYS.VAULT_ENTRIES] || [],
+            profileVaultText: msg.profileVaultText || "",
+            gapInstruction: msg.gapInstruction || "",
+            tone: msg.tone || stored[STORAGE_KEYS.TONE] || "concise",
+            answerPreferences: msg.answerPreferences || null,
+            existingFills: Array.isArray(msg.existingFills) ? msg.existingFills : [],
+            targetFieldId: msg.targetFieldId || "",
+            forceGemini: Boolean(msg.forceGemini || msg.type === "PD_REGENERATE_FIELD"),
+            apiKey: stored[STORAGE_KEYS.API_KEY] || "",
+            proxyUrl: DEFAULT_PROXY_URL,
+            model: GEMINI_MODEL
+          });
         })
-        .catch(() => sendResponse({ ok: false, error: "Failed to save companion preferences." }));
+        .then((result) => sendResponse(result))
+        .catch((err) =>
+          sendResponse({ ok: false, error: sanitizeErrorMessage(err?.message || "Failed to plan fill.") })
+        );
       return true;
     }
 
-    if (msg.type === "PD_OPEN_PANEL") {
-      if (!isSameExtension) {
+    if (msg.type === "PD_CAPTURE_AND_EXTRACT") {
+      if (!isExtensionUiOnly) {
         sendResponse({ ok: false, error: "Unauthorized message sender." });
         return false;
       }
-      Promise.resolve()
-        .then(() => chrome.action?.openPopup?.())
-        .then(() => sendResponse({ ok: true, opened: true }))
-        .catch(() =>
+      const captureScreenshotDataUrl = async () => {
+        if (msg.imageDataUrl) return msg.imageDataUrl;
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        return chrome.tabs.captureVisibleTab(tab?.windowId ?? null, { format: "png" });
+      };
+
+      Promise.all([
+        chrome.storage.local.get([
+          STORAGE_KEYS.VAULT_ENTRIES,
+          STORAGE_KEYS.API_KEY,
+          STORAGE_KEYS.TONE
+        ]),
+        captureScreenshotDataUrl()
+      ])
+        .then(async ([stored, imageDataUrl]) => {
+          return captureAndExtractQuestions({
+            imageDataUrl,
+            vaultEntries: stored[STORAGE_KEYS.VAULT_ENTRIES] || [],
+            userInstruction: msg.userInstruction || "",
+            tone: msg.tone || stored[STORAGE_KEYS.TONE] || "concise",
+            answerPreferences: msg.answerPreferences || null,
+            apiKey: stored[STORAGE_KEYS.API_KEY] || "",
+            proxyUrl: DEFAULT_PROXY_URL,
+            model: GEMINI_MODEL
+          });
+        })
+        .then((result) => sendResponse(result))
+        .catch((err) =>
           sendResponse({
-            ok: true,
-            opened: false,
-            tip: "Click the PaniDone icon in your Chrome toolbar to open Profile Vault & Settings."
+            ok: false,
+            error: sanitizeErrorMessage(err?.message || "Screenshot extraction failed."),
+            questions: []
           })
         );
       return true;
     }
 
-    if (msg.type === "PD_PLAN_FILL") {
-      if (!isSameExtension) {
-        sendResponse({ ok: false, error: "Unauthorized message sender." });
-        return false;
-      }
-      const fromTab = Boolean(sender?.tab);
-      chrome.storage.local
-        .get([
-          STORAGE_KEYS.VAULT_ENTRIES,
-          STORAGE_KEYS.API_KEY,
-          STORAGE_KEYS.PROXY_URL,
-          STORAGE_KEYS.SELECTED_PET
-        ])
-        .then((stored) =>
-          planFillWithSarvam({
-            fields: msg.fields,
-            vaultEntries:
-              !fromTab && Array.isArray(msg.vaultEntries)
-                ? msg.vaultEntries
-                : stored[STORAGE_KEYS.VAULT_ENTRIES] || [],
-            profileVaultText: fromTab ? "" : msg.profileVaultText || "",
-            gapInstruction: msg.gapInstruction || "",
-            pet: VALID_PETS.includes(stored[STORAGE_KEYS.SELECTED_PET])
-              ? stored[STORAGE_KEYS.SELECTED_PET]
-              : "panda",
-            situation: typeof msg.situation === "string" ? msg.situation : "",
-            apiKey: stored[STORAGE_KEYS.API_KEY] || "",
-            proxyUrl: stored[STORAGE_KEYS.PROXY_URL] || ""
-          })
-        )
-        .then((result) => sendResponse(result))
-        .catch((err) => sendResponse({ ok: false, error: sanitizeErrorMessage(err?.message || "Failed to plan fill.") }));
-      return true;
-    }
-
-    if (msg.type === "PD_VOICE_STT") {
-      if (!isSameExtension) {
-        sendResponse({ ok: false, error: "Unauthorized message sender." });
+    if (msg.type === "PD_IMPORT_DOCUMENT") {
+      if (!isExtensionUiOnly) {
+        sendResponse({ ok: false, error: "Unauthorized message sender.", entries: [] });
         return false;
       }
       chrome.storage.local
-        .get([STORAGE_KEYS.API_KEY, STORAGE_KEYS.PROXY_URL])
-        .then((stored) =>
-          transcribeWithSaaras({
-            audioBase64: msg.audioBase64 || "",
-            mimeType: msg.mimeType || "audio/webm",
-            fileName: msg.fileName || "voice-note.webm",
-            mode: msg.mode || "transcribe",
-            apiKey: stored[STORAGE_KEYS.API_KEY] || "",
-            proxyUrl: stored[STORAGE_KEYS.PROXY_URL] || ""
-          })
-        )
+        .get([STORAGE_KEYS.API_KEY])
+        .then(async (stored) => {
+          return extractProfileFromDocument({
+            textContent: msg.textContent || "",
+            fileBase64: msg.fileBase64 || "",
+            mimeType: msg.mimeType || "text/plain",
+            apiKey: msg.apiKey ?? stored[STORAGE_KEYS.API_KEY] ?? "",
+            proxyUrl: DEFAULT_PROXY_URL,
+            model: GEMINI_MODEL
+          });
+        })
         .then((result) => sendResponse(result))
-        .catch((err) => sendResponse({ ok: false, fallback: "manual-text", error: sanitizeErrorMessage(err?.message || "Saaras STT failed.") }));
-      return true;
-    }
-
-    if (msg.type === "PD_VOICE_TTS") {
-      if (!isSameExtension) {
-        sendResponse({ ok: false, error: "Unauthorized message sender." });
-        return false;
-      }
-      chrome.storage.local
-        .get([STORAGE_KEYS.API_KEY, STORAGE_KEYS.PROXY_URL])
-        .then((stored) =>
-          synthesizeWithBulbul({
-            text: msg.text || "",
-            targetLanguageCode: msg.targetLanguageCode || "",
-            speaker: msg.speaker || SARVAM_TTS_SPEAKER,
-            apiKey: stored[STORAGE_KEYS.API_KEY] || "",
-            proxyUrl: stored[STORAGE_KEYS.PROXY_URL] || ""
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            error: sanitizeErrorMessage(err?.message || "Document import failed."),
+            entries: []
           })
-        )
-        .then((result) => sendResponse(result))
-        .catch((err) => sendResponse({ ok: false, fallback: "browser-speech", error: sanitizeErrorMessage(err?.message || "Bulbul TTS failed.") }));
+        );
       return true;
     }
 

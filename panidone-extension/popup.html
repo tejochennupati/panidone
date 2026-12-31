@@ -13,13 +13,16 @@
           <span class="brand-mark" aria-hidden="true"></span>
           <div>
             <h1>PaniDone</h1>
-            <p class="eyebrow">Resolution 05 · Preview-First Autofill</p>
+            <p class="eyebrow">Smart Form &amp; Answer Helper</p>
           </div>
         </div>
-        <span id="vaultSummaryPill" class="pill pill-muted">0 vault fields</span>
+        <div class="top-pills">
+          <span id="vaultSummaryPill" class="pill pill-muted">No profile yet</span>
+          <span id="topApiPill" class="pill pill-muted">Offline</span>
+        </div>
       </header>
 
-      <nav class="tabs" role="tablist" aria-label="PaniDone views">
+      <nav class="tabs" role="tablist" aria-label="PaniDone sections">
         <button
           id="tabFill"
           type="button"
@@ -28,7 +31,7 @@
           aria-controls="fillView"
           class="tab active"
         >
-          Scan &amp; Fill
+          Fill Form
         </button>
         <button
           id="tabSettings"
@@ -38,162 +41,244 @@
           aria-controls="settingsView"
           class="tab"
         >
-          Settings &amp; Vault
+          My Profile &amp; Setup
         </button>
       </nav>
 
       <main id="fillView" class="view" role="tabpanel" aria-labelledby="tabFill">
-        <section id="petOnboardingBar" class="pet-bar hidden" aria-label="Choose your companion pet">
-          <div class="pet-bar-head">
-            <span>Pick a companion</span>
-            <button id="skipPetPickerBtn" type="button" class="btn-link">Skip (Panda)</button>
-          </div>
-          <div class="pet-pills">
-            <button type="button" class="pet-pill" data-pet-pick="panda">🐼 Panda</button>
-            <button type="button" class="pet-pill" data-pet-pick="dog">🐶 Dog</button>
-            <button type="button" class="pet-pill" data-pet-pick="cat">🐱 Cat</button>
-            <button type="button" class="pet-pill" data-pet-pick="bear">🐻 Bear</button>
-          </div>
-        </section>
-
         <section id="onboardingCard" class="card onboarding-card hidden" aria-labelledby="onboardingHeading">
           <div class="card-head">
             <div>
-              <h2 id="onboardingHeading">Quick Profile Setup</h2>
-              <p class="muted">Optional non-ID details so PaniDone never asks twice.</p>
+              <h2 id="onboardingHeading">Welcome to PaniDone</h2>
+              <p class="muted">2 quick optional steps so forms take seconds.</p>
             </div>
             <button id="ignoreOnboardingBtn" type="button" class="btn btn-ghost btn-sm">
-              Ignore
+              Skip for now
             </button>
           </div>
 
-          <p class="guardrail">
-            Non-ID info only. Never enter Aadhaar/govt IDs, passwords, OTPs, or card CVVs.
-          </p>
-
-          <div class="grid-2">
-            <label class="field-wrap">
-              <span>Name</span>
-              <input id="obName" type="text" placeholder="Surya K." />
-            </label>
-            <label class="field-wrap">
-              <span>Email</span>
-              <input id="obEmail" type="email" placeholder="surya@example.com" />
-            </label>
-            <label class="field-wrap">
-              <span>Role</span>
-              <input id="obRole" type="text" placeholder="B.Tech CSE Student" />
-            </label>
-            <label class="field-wrap">
-              <span>Links</span>
-              <input id="obLinks" type="url" placeholder="https://github.com/..." />
-            </label>
+          <div class="ob-step">
+            <div class="ob-step-title">Step 1 · Connect Gemini AI</div>
+            <p class="muted">Your key stays safely inside your browser and is never sent to websites.</p>
+            <div class="inline-row">
+              <input
+                id="obApiKeyInput"
+                type="password"
+                autocomplete="off"
+                placeholder="Paste Gemini API key (AIza...)"
+              />
+              <button id="obSaveTestBtn" type="button" class="btn btn-secondary btn-sm">
+                Save &amp; Test
+              </button>
+            </div>
+            <p id="obApiStatus" class="status-line" role="status" aria-live="polite"></p>
           </div>
 
-          <label class="field-wrap">
-            <span>Short Bio</span>
-            <textarea id="obBio" rows="2" placeholder="Polite, concise background note..."></textarea>
-          </label>
+          <div class="ob-step">
+            <div class="ob-step-title">Step 2 · Save Your Info</div>
+            <p class="muted">What details should I remember for forms?</p>
+            <p class="guardrail">
+              For your security, I skipped bank details, passwords, and IDs—please enter those yourself.
+            </p>
 
-          <div class="actions-row">
-            <button id="saveOnboardingBtn" type="button" class="btn btn-primary">
-              Save to Vault
-            </button>
+            <div class="actions-row">
+              <button id="obUploadDocBtn" type="button" class="btn btn-secondary btn-sm">
+                Upload Resume / Doc
+              </button>
+              <button id="obPasteToggleBtn" type="button" class="btn btn-ghost btn-sm">
+                Paste Text
+              </button>
+              <button id="obAddFieldBtn" type="button" class="btn btn-secondary btn-sm">
+                + Add Info
+              </button>
+              <input
+                id="docFileInput"
+                type="file"
+                accept=".txt,.md,.pdf,.doc,.docx,.csv,.json,.png,.jpg,.jpeg,.webp"
+                class="hidden"
+              />
+            </div>
+
+            <div id="obPasteWrap" class="add-vault-form hidden">
+              <textarea
+                id="obPasteText"
+                rows="3"
+                placeholder="Paste your resume, bio, or notes here..."
+              ></textarea>
+              <div class="actions-row">
+                <button id="obExtractPasteBtn" type="button" class="btn btn-primary btn-sm">
+                  Extract Info
+                </button>
+              </div>
+            </div>
+
+            <div id="obAddFieldForm" class="add-vault-form hidden">
+              <div class="grid-2">
+                <label class="field-wrap">
+                  <span>Label</span>
+                  <input id="obNewLabel" type="text" placeholder="e.g. Name, Age, College" />
+                </label>
+                <label class="field-wrap">
+                  <span>Value</span>
+                  <input id="obNewValue" type="text" placeholder="e.g. Teja, 20" />
+                </label>
+              </div>
+              <div class="actions-row">
+                <button id="obCommitFieldBtn" type="button" class="btn btn-primary btn-sm">
+                  Add Row
+                </button>
+                <button id="obCancelFieldBtn" type="button" class="btn btn-ghost btn-sm">
+                  Cancel
+                </button>
+              </div>
+            </div>
+
+            <ul id="obStagedList" class="vault-list" aria-label="Extracted and custom info to review"></ul>
+
+            <div class="actions-row">
+              <button id="saveOnboardingBtn" type="button" class="btn btn-primary">
+                Save Selected Info
+              </button>
+            </div>
+            <p id="onboardingStatus" class="status-line" role="status" aria-live="polite"></p>
           </div>
-          <p id="onboardingStatus" class="status-line" role="status" aria-live="polite"></p>
         </section>
 
-        <section class="card" aria-labelledby="scanHeading">
+        <section id="scanCard" class="card" aria-labelledby="scanHeading">
           <div class="card-head">
             <div>
-              <h2 id="scanHeading">Active Page Scanner</h2>
-              <p class="muted">Highlights proposed edits before writing. Never auto-submits.</p>
+              <h2 id="scanHeading">Ready to Fill</h2>
+              <p class="muted">Open any form or application and click <strong>Scan This Form</strong>.</p>
             </div>
             <span id="fieldCountPill" class="pill pill-muted">0 fields</span>
           </div>
 
-          <div class="actions-row">
-            <button id="scanPageBtn" type="button" class="btn btn-primary">Scan Page</button>
-            <button id="clearHighlightsBtn" type="button" class="btn btn-ghost">Clear</button>
+          <div class="flow-steps" aria-label="Quick workflow steps">
+            <span class="step-chip">1. Scan</span>
+            <span class="step-chip">2. Review</span>
+            <span class="step-chip">3. Fill</span>
           </div>
 
-          <label class="field-wrap">
-            <span>Gap-Fill Note (optional)</span>
-            <textarea
-              id="gapInput"
-              rows="2"
-              placeholder="e.g. Reason: Attending Sarvam hackathon; City: Hyderabad"
-            ></textarea>
-          </label>
-
           <div class="actions-row">
-            <button id="previewBtn" type="button" class="btn btn-secondary" disabled>
-              Preview Plan
-            </button>
+            <button id="scanPageBtn" type="button" class="btn btn-primary">Scan This Form</button>
             <button
-              id="voiceRecordBtn"
-              type="button"
-              class="btn btn-secondary btn-sm"
-              title="Record voice instruction and transcribe with Sarvam Saaras"
-            >
-              Voice Input (Saaras)
-            </button>
-            <button
-              id="voiceUploadBtn"
+              id="clearHighlightsBtn"
               type="button"
               class="btn btn-ghost btn-sm"
-              title="Upload audio clip to transcribe with Sarvam Saaras"
+              title="Clear current scan, highlights, and drafts (keeps your saved profile)"
             >
-              Audio File
+              Clear
             </button>
-            <input id="voiceFileInput" type="file" accept="audio/*" class="hidden" />
           </div>
 
-          <div class="voice-bar">
-            <label class="voice-toggle">
-              <input id="voiceReadbackToggle" type="checkbox" checked />
-              <span>Voice Readback (Bulbul)</span>
+          <div id="sensitiveNoticeBanner" class="guardrail hidden" role="status">
+            For your security, I skipped bank details, passwords, and IDs—please enter those yourself.
+          </div>
+
+          <div id="blockedFallbackCard" class="fallback-card hidden" role="region" aria-label="Copy-ready capture fallback">
+            <p class="fallback-text">
+              This form can't be filled directly. Capture this view to get copy-ready answers?
+            </p>
+            <div class="actions-row">
+              <button id="captureFallbackBtn" type="button" class="btn btn-primary btn-sm">
+                Capture This View
+              </button>
+              <button id="dismissFallbackBtn" type="button" class="btn btn-ghost btn-sm">
+                Dismiss
+              </button>
+            </div>
+          </div>
+
+          <div class="draft-controls">
+            <label class="field-wrap flex-1">
+              <span>How should PaniDone answer? (optional)</span>
+              <input
+                id="gapInput"
+                type="text"
+                placeholder="Language, length, or code — e.g. 2-3 lines, Telugu, Python code, formal job form"
+              />
             </label>
-            <button
-              id="speakSummaryBtn"
-              type="button"
-              class="btn btn-ghost btn-sm"
-              disabled
-              title="Read back the current summary using Sarvam Bulbul (or browser speech fallback)"
-            >
-              Speak Summary
-            </button>
+            <label class="field-wrap tone-wrap">
+              <span>Tone</span>
+              <select id="toneSelect">
+                <option value="concise">Concise</option>
+                <option value="professional">Professional</option>
+                <option value="student">Student</option>
+              </select>
+            </label>
           </div>
-          <p id="voiceStatus" class="status-line" role="status" aria-live="polite"></p>
 
-          <div class="status-bar">
-            <p id="scanStatus" class="status-line" role="status" aria-live="polite"></p>
+          <div class="preset-row" role="group" aria-label="Quick answer presets">
+            <button type="button" class="preset-chip" data-preset="In 2-3 lines" aria-pressed="false">In 2-3 lines</button>
+            <button type="button" class="preset-chip" data-preset="Give in Telugu" aria-pressed="false">Give in Telugu</button>
+            <button type="button" class="preset-chip" data-preset="Step by step explain" aria-pressed="false">Step by step explain</button>
+            <button type="button" class="preset-chip" data-preset="Plain English" aria-pressed="false">Plain English</button>
+          </div>
+
+          <div class="actions-row">
+            <button
+              id="previewBtn"
+              type="button"
+              class="btn btn-secondary"
+              disabled
+              title="Drafts answers with Gemini for empty boxes on this form (review before filling)."
+            >
+              Details to fill
+            </button>
             <span id="planSourcePill" class="pill pill-muted hidden">Local</span>
           </div>
 
+          <p class="helper-note">
+            Missing info appears here—type it once, and approved details stay saved in your profile &amp; doc for next time.
+          </p>
+
+          <p id="scanStatus" class="status-line" role="status" aria-live="polite"></p>
+
           <div id="missingWrap" class="missing-box hidden" aria-live="polite">
-            <div class="missing-title">Missing fields</div>
-            <div id="missingPills" class="pill-list"></div>
+            <div class="missing-head">
+              <div>
+                <div class="missing-title">Details to fill</div>
+                <p class="missing-help">
+                  Add what's left for this form. Tick "Save to profile" so you don't type it again next time.
+                </p>
+              </div>
+              <button id="saveCheckedProfileBtn" type="button" class="btn btn-secondary btn-xs hidden">
+                Save to profile
+              </button>
+            </div>
+            <div id="missingPills" class="missing-list"></div>
           </div>
 
-          <ul id="fieldList" class="field-list" aria-label="Scanned and proposed form fields">
-            <li class="empty-note">Open any form, text field, or textarea and click <strong>Scan Page</strong>.</li>
-          </ul>
+          <div class="scroll-panel" aria-label="Scrollable review of answers">
+            <ul id="fieldList" class="field-list"></ul>
+          </div>
+
+          <div id="screenshotWrap" class="screenshot-box hidden" aria-live="polite">
+            <div class="card-head">
+              <span class="missing-title">Copy-Ready Answers</span>
+              <button id="clearScreenshotBtn" type="button" class="btn-link">Dismiss</button>
+            </div>
+            <p id="screenshotSummary" class="muted"></p>
+            <ul id="screenshotList" class="field-list"></ul>
+          </div>
 
           <div class="actions-row">
-            <button id="approveFillBtn" type="button" class="btn btn-approve" disabled>
+            <button
+              id="approveFillBtn"
+              type="button"
+              class="btn btn-approve"
+              disabled
+              title="Scan This Form first to preview answers"
+            >
               Approve &amp; Fill
             </button>
             <button
-              id="fillCopyFallbackBtn"
+              id="undoFillBtn"
               type="button"
-              class="btn btn-secondary btn-sm"
+              class="btn btn-ghost btn-sm"
               disabled
-              title="Apply editable fields and copy planned values to clipboard for non-editable fields"
+              title="Undo applied form &amp; text changes back to Amber preview"
             >
-              Fill + Copy Fallback
-            </button>
-            <button id="undoFillBtn" type="button" class="btn btn-ghost btn-sm" disabled>
               Undo
             </button>
           </div>
@@ -204,118 +289,145 @@
         <section class="card" aria-labelledby="vaultHeading">
           <div class="card-head">
             <div>
-              <h2 id="vaultHeading">Profile Vault</h2>
-              <p class="muted">Toggle fields on/off or edit locally in <code>chrome.storage.local</code>.</p>
+              <h2 id="vaultHeading">Saved Info</h2>
+              <p class="muted">What details should I remember for forms?</p>
             </div>
             <div class="head-actions">
-              <button id="reopenOnboardingBtn" type="button" class="btn-link">Quick Setup</button>
+              <button id="reopenOnboardingBtn" type="button" class="btn-link">Setup Guide</button>
+            </div>
+          </div>
+
+          <div class="actions-row">
+            <button id="settingsUploadDocBtn" type="button" class="btn btn-secondary btn-sm">
+              Upload Resume / Doc
+            </button>
+            <button
+              id="settingsPasteToggleBtn"
+              type="button"
+              class="btn btn-ghost btn-sm"
+              aria-expanded="false"
+              aria-controls="settingsPasteWrap"
+            >
+              Paste Text
+            </button>
+            <button id="addVaultFieldBtn" type="button" class="btn btn-secondary btn-sm">
+              + Add Info
+            </button>
+          </div>
+
+          <div id="settingsPasteWrap" class="add-vault-form hidden">
+            <div class="paste-card-head">
+              <span class="paste-card-title">Paste Text</span>
               <button
-                id="addVaultFieldBtn"
+                id="settingsPasteCloseBtn"
                 type="button"
-                class="btn btn-secondary btn-icon"
-                aria-label="Add vault field"
-                title="Add vault field"
+                class="btn btn-ghost btn-xs"
+                aria-label="Close Paste Text"
+                title="Close Paste Text"
               >
-                +
+                &times;
+              </button>
+            </div>
+            <textarea
+              id="settingsPasteText"
+              rows="3"
+              placeholder="Paste your resume, bio, or notes here..."
+            ></textarea>
+            <div class="actions-row">
+              <button id="settingsExtractPasteBtn" type="button" class="btn btn-primary btn-sm">
+                Extract Info
+              </button>
+              <button id="settingsPasteCancelBtn" type="button" class="btn btn-ghost btn-sm">
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div id="settingsImportCard" class="add-vault-form hidden" aria-live="polite">
+            <div class="ob-step-title">Confirm Extracted Info Before Saving</div>
+            <ul id="settingsStagedList" class="vault-list" aria-label="Extracted document preview"></ul>
+            <div class="actions-row">
+              <button id="saveSettingsImportBtn" type="button" class="btn btn-primary btn-sm">
+                Save Selected Info
+              </button>
+              <button id="discardSettingsImportBtn" type="button" class="btn btn-ghost btn-sm">
+                Discard
               </button>
             </div>
           </div>
 
           <p class="guardrail">
-            Aadhaar/govt IDs, passwords, OTPs, and card CVVs are blocked automatically.
+            For your security, I skipped bank details, passwords, and IDs—please enter those yourself.
           </p>
 
           <form id="addVaultForm" class="add-vault-form hidden">
             <div class="grid-2">
               <label class="field-wrap">
                 <span>Field Label</span>
-                <input id="newFieldLabel" type="text" placeholder="e.g. City, Phone, College" required />
+                <input id="newFieldLabel" type="text" placeholder="e.g. Name, Age, College" required />
               </label>
               <label class="field-wrap">
                 <span>Value</span>
-                <input id="newFieldValue" type="text" placeholder="e.g. Hyderabad" required />
+                <input id="newFieldValue" type="text" placeholder="e.g. Teja, 20" required />
               </label>
             </div>
             <div class="actions-row">
-              <button type="submit" class="btn btn-primary btn-sm">Add Field</button>
+              <button type="submit" class="btn btn-primary btn-sm">Save Field</button>
               <button id="cancelAddFieldBtn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
             </div>
           </form>
 
-          <ul id="vaultList" class="vault-list" aria-label="Saved vault entries">
-            <li class="empty-note">No saved fields yet. Click <strong>+</strong> to add one.</li>
+          <ul id="vaultList" class="vault-list" aria-label="Saved profile info">
+            <li class="empty-note">No saved info yet. Click <strong>Upload Resume / Doc</strong> or <strong>+ Add Info</strong>.</li>
           </ul>
 
           <div class="actions-row">
             <button id="wipeDataBtn" type="button" class="btn btn-danger-outline">
-              Wipe Local Data
+              Clear My Info
             </button>
           </div>
           <p id="vaultStatus" class="status-line" role="status" aria-live="polite"></p>
         </section>
 
-        <section class="card" aria-labelledby="companionHeading">
-          <div class="card-head">
-            <div>
-              <h2 id="companionHeading">Floating Companion (Mode 1)</h2>
-              <p class="muted">Cute Shadow DOM pet that scans, listens, and naps in its Pet House.</p>
-            </div>
-          </div>
-
-          <div class="pet-pills" role="group" aria-label="Companion Pet">
-            <button type="button" class="pet-pill" data-pet-setting="panda">🐼 Panda</button>
-            <button type="button" class="pet-pill" data-pet-setting="dog">🐶 Dog</button>
-            <button type="button" class="pet-pill" data-pet-setting="cat">🐱 Cat</button>
-            <button type="button" class="pet-pill" data-pet-setting="bear">🐻 Bear</button>
-          </div>
-
-          <div class="voice-bar">
-            <label class="voice-toggle">
-              <input id="companionEnabledToggle" type="checkbox" checked />
-              <span>Show Companion on Page</span>
-            </label>
-            <label class="voice-toggle">
-              <input id="autoGreetToggle" type="checkbox" />
-              <span>Auto-Greet</span>
-            </label>
-            <button id="companionSleepBtn" type="button" class="btn btn-ghost btn-sm">
-              💤 Sleep
-            </button>
-          </div>
-          <p id="companionStatus" class="status-line" role="status" aria-live="polite"></p>
-        </section>
-
         <section class="card" aria-labelledby="apiHeading">
           <div class="card-head">
             <div>
-              <h2 id="apiHeading">Sarvam API Config (BYOK / Proxy)</h2>
-              <p class="muted">Stored strictly in <code>chrome.storage.local</code>. Never committed to Git.</p>
+              <h2 id="apiHeading">Connect Gemini AI</h2>
+              <p class="muted">Your key stays safely inside your browser and is never sent to websites.</p>
             </div>
-            <span id="apiStatusPill" class="pill pill-muted">Local mode</span>
+            <span id="apiStatusPill" class="pill pill-muted">Offline</span>
           </div>
 
           <label class="field-wrap">
-            <span>Sarvam API Key (BYOK)</span>
+            <span>Gemini API Key (BYOK)</span>
             <div class="inline-row">
               <input
                 id="apiKeyInput"
                 type="password"
                 autocomplete="off"
-                placeholder="Paste Sarvam subscription key"
+                placeholder="Paste Gemini API key (AIza...)"
               />
-              <button id="toggleKeyBtn" type="button" class="btn btn-ghost btn-sm">Show</button>
+              <button
+                id="toggleKeyBtn"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                aria-pressed="false"
+                aria-label="Show Gemini API key"
+              >
+                Show
+              </button>
             </div>
           </label>
 
-          <label class="field-wrap">
-            <span>Optional Proxy URL</span>
-            <input
-              id="proxyUrlInput"
-              type="url"
-              autocomplete="off"
-              placeholder="https://your-proxy.example.com/v1/chat/completions"
-            />
-          </label>
+          <details id="apiKeyGuideBox" class="advanced-box">
+            <summary>How to get a Gemini API key</summary>
+            <ol class="guide-steps">
+              <li>Open Google AI Studio (<code>aistudio.google.com</code>) and sign in.</li>
+              <li>Go to <strong>Get API key</strong> &rarr; <strong>Create API key</strong>.</li>
+              <li>Copy the key and paste it into <strong>Gemini API Key (BYOK)</strong> above.</li>
+              <li>Click <strong>Save Config</strong>, then <strong>Test Connection</strong>.</li>
+            </ol>
+          </details>
 
           <div class="actions-row">
             <button id="saveApiBtn" type="button" class="btn btn-secondary">Save Config</button>

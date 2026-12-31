@@ -1,58 +1,36 @@
 # PaniDone
 
-> **Sarvam AI Year-End Hackathon (Dec 25–30)** · **Track: Resolution 05 — Stop Procrastinating**  
-> Manifest V3 Browser Extension (Chrome, Edge, Brave, Arc)
+> **Smart Form & Answer Helper** — Gemini BYOK (`gemini-3.5-flash-lite`) + Local Profile Storage (Manifest V3).
 
-**PaniDone** eliminates the friction of everyday web forms, text fields, and text areas. Scan the active tab, pre-fill known non-ID details from your local **Profile Vault** (or skip onboarding anytime with **Ignore**), preview proposed highlights in **Amber (`#E09F1F`)**, and click **Approve & Fill** or **Fill + Copy Fallback** (turning highlights **Sage `#2A7B6F`**)—never auto-submitting forms.
-
----
-
-## How It Works
-
-1. **Skippable Profile Onboarding & Vault (`chrome.storage.local`):** Enter optional non-ID fields (`Name`, `Email`, `Role`, `Links`, `Bio`) or click **Ignore** immediately. Manage, toggle on/off, add (`+`), or wipe entries anytime in **Settings & Vault**.
-2. **Scan Page (`content.js`):** Detects visible, editable forms, text fields, text areas, selects, and `contenteditable` / SPA inputs while excluding passwords, OTPs, CVVs, bank accounts, and government IDs.
-3. **Preview Plan (`background.js` + `prompts.js` + `matcher.js`):** Calls **Sarvam `sarvam-105b`** (`/v1/chat/completions`, BYOK/proxy) with retry/backoff, strict JSON validation, and offline local fallback. Session state persists across popup reopen via `chrome.storage.session`.
-4. **Voice Input (`saaras`) & Readback (`bulbul`):** Record mic audio or upload an audio clip to transcribe via **Sarvam `saaras:v4`** (`/speech-to-text`), and hear confirmation readbacks via **Sarvam `bulbul:v3`** (`/text-to-speech`, with browser speech fallback).
-5. **Approve & Fill / Copy Fallback + Undo:** Writes values via React/Vue-safe native setters (`input`, `change`, `blur`), copies planned values for non-editable fields, highlights applied fields in **#2A7B6F**, and supports atomic **Undo**.
+**PaniDone** helps students, job applicants, and everyday users fill repetitive applications and portals cleanly in seconds. Review every answer before anything is written—nothing is ever submitted automatically.
 
 ---
 
-## Install (Load Unpacked)
+## Clear 3-Step Flow
 
-1. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
-2. Enable **Developer mode** and click **Load unpacked** → select `panidone-extension/`.
-3. Open **PaniDone**, add your BYOK Sarvam key (`api-subscription-key`, stored only in `chrome.storage.local`) or optional proxy URL under **Settings & Vault → Test Connection**, then test on any form.
-
----
-
-## Privacy & Security Guardrails
-
-- **Zero Secrets in Git:** `.gitignore` blocks `.env`, `.env.*` (except `.env.example`), `*.pem`, `*.key`, `*.zip`, `*.crx`, `node_modules/`, and build artifacts.
-- **Sensitive Field Exclusion:** Aadhaar/government IDs, bank accounts, passwords, OTPs, PINs, and card CVVs are blocked from Vault storage and skipped by the DOM scanner.
-- **Human-in-the-Loop Only:** Never auto-submits forms; requires explicit **Approve & Fill** or **Fill + Copy Fallback**.
-- **BYOK Isolation:** Vault entries, BYOK key, and optional proxy URL live strictly in `chrome.storage.local`; `background.js` rejects tab-originated planner/voice/connection messages.
+1. **First-Run Setup (Skippable):** Click **Skip for now** anytime, or connect your **Gemini BYOK** key (**Connect Gemini AI**) and import your résumé/notes (**Upload Resume / Doc** or **+ Add Info**) under **My Profile & Setup**.
+2. **Scan This Form:** Click **Scan This Form** on any portal (`<input>`, `<textarea>`, `<select>`, `contenteditable`). Verified saved facts highlight immediately; click **Details to fill** to draft remaining empty boxes with Gemini (`Needs Review`) in **Amber (`#E09F1F`)**, or enter them under **Details to fill** and tick **Save to profile** to remember non-sensitive facts locally.
+3. **Approve & Fill or Undo:** Edit, **Copy**, or **Regenerate (`↻`)** any answer in the scrollable panel, then click **Approve & Fill** (**Sage `#2A7B6F`**), or **Undo** cleanly.
+4. **Automatic Blocked / Iframe Fallback:** When **Scan This Form** finds 0 fillable fields or hits a blocked frame, an inline card prompts **Capture This View** for single-screenshot extraction and copy-ready answers.
 
 ---
 
-## Sarvam AI Stack (Honest Integration Status)
+## Privacy & Security
 
-| Product / Component | Role in PaniDone | Status in Code |
-| :--- | :--- | :--- |
-| **MV3 Core + Vault + Preview/Undo** | Onboarding/Ignore, `+` Vault toggles, SPA DOM scanner, `#E09F1F`/`#2A7B6F` highlights, session restore, Copy Fallback | **Live & Unit-Tested** |
-| **`sarvam-105b`** | `PD_PLAN_FILL` & `PD_TEST_CONNECTION` via `POST /v1/chat/completions` (`api-subscription-key`, retry/backoff, strict JSON, local fallback) | **Wired (Mocked in Tests; Live Chrome Smoke Test Pending)** |
-| **`saaras`** | `PD_VOICE_STT` mic/audio upload transcription via `POST /speech-to-text` (`saaras:v4`, `multipart/form-data`) | **Wired (Mocked in Tests; Live Chrome Smoke Test Pending)** |
-| **`bulbul`** | `PD_VOICE_TTS` voice confirmation readback via `POST /text-to-speech` (`bulbul:v3`, base64 WAV + browser TTS fallback) | **Wired (Mocked in Tests; Live Chrome Smoke Test Pending)** |
+- **Local Key Isolation:** Your Gemini API key stays strictly inside `chrome.storage.local` via `background.js` (sent in `x-goog-api-key` headers, never exposed to `content.js`, webpages, or iframes).
+- **Calm Sensitive-Field Guard:** Never extracts or fills passwords, OTPs, CVVs, bank details, or government/Aadhaar IDs (*"For your security, I skipped bank details, passwords, and IDs—please enter those yourself."*).
+- **Privileged Action Guard:** `background.js` enforces `!sender?.tab` and same-extension checks on all Gemini and screenshot handlers.
 
 ---
 
-## Checks & Tests
+## Load Unpacked & Verify
+
+1. Open `chrome://extensions` in Chrome and enable **Developer mode**.
+2. Click **Load unpacked** and select `panidone-extension/`.
+3. Open **PaniDone → My Profile & Setup → Connect Gemini AI**, paste your Gemini key, and click **Test Connection**.
 
 ```bash
-node --check panidone-extension/background.js
-node --check panidone-extension/content.js
-node --check panidone-extension/matcher.js
-node --check panidone-extension/popup.js
-node --check panidone-extension/prompts.js
+node --check panidone-extension/*.js
 node --test tests/day1.test.mjs
 ```
 
@@ -61,4 +39,3 @@ node --test tests/day1.test.mjs
 ## License
 
 Copyright (c) 2026 Tejo Vardhan Kanth Chennupati. All Rights Reserved — proprietary software; see [LICENSE](LICENSE).
-

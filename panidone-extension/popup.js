@@ -1,15 +1,24 @@
-import { isSensitiveText, vaultEntriesToText } from "./matcher.js";
+import {
+  CALM_SENSITIVE_NOTICE,
+  PASSWORD_WARNING_NOTICE,
+  getSensitiveWarning,
+  isPasswordText,
+  isSensitiveText,
+  partitionSafeProfileSaves,
+  vaultEntriesToText
+} from "./matcher.js";
+import {
+  GEMINI_DEFAULT_MODEL,
+  MISSING_GEMINI_KEY_ERROR,
+  parseAnswerPreferences
+} from "./prompts.js";
 
 const STORAGE_KEYS = {
   VAULT_ENTRIES: "vaultEntries",
   ONBOARDING_DISMISSED: "onboardingDismissed",
-  API_KEY: "sarvamApiKey",
-  PROXY_URL: "sarvamProxyUrl",
-  VOICE_READBACK: "voiceReadbackEnabled",
-  SELECTED_PET: "selectedPet",
-  PET_SLEEPING: "petSleeping",
-  COMPANION_ENABLED: "companionEnabled",
-  AUTO_GREET: "autoGreetEnabled"
+  API_KEY: "geminiApiKey",
+  MODEL: "geminiModel",
+  TONE: "draftTone"
 };
 
 export const SESSION_STORAGE_KEY = "pdPopupSessionState";
@@ -18,7 +27,7 @@ const memorySessionFallback = new Map();
 
 /**
  * Returns `chrome.storage.session` when available, falling back to `chrome.storage.local`
- * or an in-memory map so popup state never crashes if session storage is absent.
+ * or an in-memory map so popup state persists across close/reopen.
  */
 export function getSessionStorageArea(chromeObj = typeof chrome !== "undefined" ? chrome : undefined) {
   if (chromeObj?.storage?.session) {
@@ -43,7 +52,7 @@ export function getSessionStorageArea(chromeObj = typeof chrome !== "undefined" 
 }
 
 /**
- * Persists non-secret scan/preview state across popup close/reopen.
+ * Persists non-secret scan/draft/screenshot state across popup close/reopen.
  */
 export async function savePopupSessionState(state, storageArea = getSessionStorageArea()) {
   if (!storageArea || typeof storageArea.set !== "function") return null;
@@ -53,6 +62,14 @@ export async function savePopupSessionState(state, storageArea = getSessionStora
     scannedFields: Array.isArray(state?.scannedFields) ? state.scannedFields : [],
     previewItems: Array.isArray(state?.previewItems) ? state.previewItems : [],
     missingFields: Array.isArray(state?.missingFields) ? state.missingFields : [],
+    pendingMissingIds: Array.isArray(state?.pendingMissingIds) ? state.pendingMissingIds : [],
+    saveToProfileIds: Array.isArray(state?.saveToProfileIds) ? state.saveToProfileIds : [],
+    screenshotQuestions: Array.isArray(state?.screenshotQuestions) ? state.screenshotQuestions : [],
+    screenshotSummary: String(state?.screenshotSummary || ""),
+    skippedSensitiveCount: Number(state?.skippedSensitiveCount || 0),
+    iframeCount: Number(state?.iframeCount || 0),
+    scanFailed: Boolean(state?.scanFailed),
+    fallbackDismissed: Boolean(state?.fallbackDismissed),
     gapInstruction: String(state?.gapInstruction || ""),
     planSource: String(state?.planSource || ""),
     statusMessage: String(state?.statusMessage || ""),
@@ -65,7 +82,7 @@ export async function savePopupSessionState(state, storageArea = getSessionStora
 }
 
 /**
- * Loads previously saved scan/preview session state.
+ * Loads previously saved scan/draft session state.
  */
 export async function loadPopupSessionState(storageArea = getSessionStorageArea()) {
   if (!storageArea || typeof storageArea.get !== "function") return null;
@@ -86,7 +103,103 @@ export async function clearPopupSessionState(storageArea = getSessionStorageArea
 }
 
 /**
- * Formats planned field values as `Label: Value` lines for clipboard fallback on stubborn SPAs.
+ * Resets only the current tab's scan/preview/draft session state without touching saved local profile entries.
+ */
+export async function clearScanSessionOnly(storageArea = getSessionStorageArea()) {
+  await clearPopupSessionState(storageArea);
+  return {
+    scannedFields: [],
+    previewItems: [],
+    missingDetails: [],
+    pendingMissingIds: [],
+    saveToProfileIds: [],
+    screenshotQuestions: [],
+    screenshotSummary: "",
+    skippedSensitiveCount: 0,
+    iframeCount: 0,
+    lastScanFailed: false,
+    fallbackDismissed: false,
+    activeAppliedCount: 0
+  };
+}
+
+/**
+ * Returns true when Scan This Form should surface the single-capture copy-ready fallback card.
+ */
+export function shouldOfferScreenshotFallback({
+  fieldsCount = 0,
+  iframeCount = 0,
+  scanFailed = false,
+  dismissed = false
+} = {}) {
+  if (dismissed) return false;
+  return Boolean(scanFailed || Number(fieldsCount) === 0 || (Number(iframeCount) > 0 && Number(fieldsCount) === 0));
+}
+
+/**
+ * Appends or toggles a quick answer preset in the instruction string without duplicates.
+ */
+export function applyInstructionPreset(currentText = "", presetText = "") {
+  const cleanPreset = String(presetText || "").trim();
+  if (!cleanPreset) return String(currentText || "").trim();
+  const parts = String(currentText || "")
+    .split(";")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const idx = parts.findIndex((p) => p.toLowerCase() === cleanPreset.toLowerCase());
+  if (idx >= 0) {
+    parts.splice(idx, 1);
+  } else {
+    parts.push(cleanPreset);
+  }
+  return parts.join("; ");
+}
+
+/**
+ * Collapses the Paste Text card without saving or clearing profile entries,
+ * clearing any temporary draft error state and optionally returning focus to the trigger.
+ */
+export function closePasteTextBox({
+  wrapEl,
+  statusEl,
+  triggerBtn,
+  shouldFocusTrigger = false
+} = {}) {
+  wrapEl?.classList?.add("hidden");
+  triggerBtn?.setAttribute?.("aria-expanded", "false");
+  if (statusEl && /\berr\b/.test(String(statusEl.className || ""))) {
+    statusEl.textContent = "";
+    statusEl.className = "status-line";
+  }
+  if (shouldFocusTrigger && typeof triggerBtn?.focus === "function") {
+    triggerBtn.focus();
+  }
+}
+
+/**
+ * Formats the top header profile status badge label.
+ */
+export function formatProfileBadge(activeCount = 0) {
+  const count = Math.max(0, Number(activeCount) || 0);
+  return count > 0 ? `Profile ready · ${count}` : "No profile yet";
+}
+
+/**
+ * Returns true only after Scan This Form finds at least one field without a proposed answer.
+ */
+export function canDraftBlankQuestions({ scannedFields = [], previewItems = [] } = {}) {
+  const fields = Array.isArray(scannedFields) ? scannedFields : [];
+  if (fields.length === 0) return false;
+  const filledIds = new Set(
+    (Array.isArray(previewItems) ? previewItems : [])
+      .filter((item) => item && item.id && String(item.value ?? "").trim() !== "")
+      .map((item) => item.id)
+  );
+  return fields.some((f) => f && f.id && !filledIds.has(f.id));
+}
+
+/**
+ * Formats planned field values as `Label: Value` lines.
  */
 export function buildCopyFallbackText({ scannedFields = [], previewItems = [] } = {}) {
   const labelMap = new Map(
@@ -99,66 +212,93 @@ export function buildCopyFallbackText({ scannedFields = [], previewItems = [] } 
 }
 
 let vaultEntries = [];
+let stagedOnboardingEntries = [];
+let stagedSettingsEntries = [];
 let onboardingDismissed = false;
-let voiceReadbackEnabled = true;
-let selectedPet = null;
-let petSleeping = false;
-let companionEnabled = true;
-let autoGreetEnabled = false;
+let draftTone = "concise";
+let hasSavedKey = false;
 let scannedFields = [];
 let previewItems = [];
 let missingDetails = [];
+let pendingMissingIds = [];
+let saveToProfileIds = new Set();
+let screenshotQuestions = [];
+let screenshotSummary = "";
+let skippedSensitiveCount = 0;
+let iframeCount = 0;
+let lastScanFailed = false;
+let fallbackDismissed = false;
 let activeTabInfo = { tabId: null, pageUrl: "" };
 let activePlanSource = "";
 let activeStatusMessage = "";
 let activeStatusTone = "";
 let activeAppliedCount = 0;
-let lastSpokenText = "";
-let mediaRecorder = null;
-let mediaStream = null;
-let recordedChunks = [];
-let activeAudioPlayer = null;
+let docUploadTarget = "onboarding";
 
 let els = {};
 
 function initElements() {
   els = {
     vaultSummaryPill: document.getElementById("vaultSummaryPill"),
+    topApiPill: document.getElementById("topApiPill"),
     tabFill: document.getElementById("tabFill"),
     tabSettings: document.getElementById("tabSettings"),
     fillView: document.getElementById("fillView"),
     settingsView: document.getElementById("settingsView"),
-    petOnboardingBar: document.getElementById("petOnboardingBar"),
-    skipPetPickerBtn: document.getElementById("skipPetPickerBtn"),
     onboardingCard: document.getElementById("onboardingCard"),
     ignoreOnboardingBtn: document.getElementById("ignoreOnboardingBtn"),
+    obApiKeyInput: document.getElementById("obApiKeyInput"),
+    obSaveTestBtn: document.getElementById("obSaveTestBtn"),
+    obApiStatus: document.getElementById("obApiStatus"),
+    obUploadDocBtn: document.getElementById("obUploadDocBtn"),
+    obPasteToggleBtn: document.getElementById("obPasteToggleBtn"),
+    obAddFieldBtn: document.getElementById("obAddFieldBtn"),
+    docFileInput: document.getElementById("docFileInput"),
+    obPasteWrap: document.getElementById("obPasteWrap"),
+    obPasteText: document.getElementById("obPasteText"),
+    obExtractPasteBtn: document.getElementById("obExtractPasteBtn"),
+    obAddFieldForm: document.getElementById("obAddFieldForm"),
+    obNewLabel: document.getElementById("obNewLabel"),
+    obNewValue: document.getElementById("obNewValue"),
+    obCommitFieldBtn: document.getElementById("obCommitFieldBtn"),
+    obCancelFieldBtn: document.getElementById("obCancelFieldBtn"),
+    obStagedList: document.getElementById("obStagedList"),
     saveOnboardingBtn: document.getElementById("saveOnboardingBtn"),
     onboardingStatus: document.getElementById("onboardingStatus"),
-    obName: document.getElementById("obName"),
-    obEmail: document.getElementById("obEmail"),
-    obRole: document.getElementById("obRole"),
-    obLinks: document.getElementById("obLinks"),
-    obBio: document.getElementById("obBio"),
     fieldCountPill: document.getElementById("fieldCountPill"),
     scanPageBtn: document.getElementById("scanPageBtn"),
     clearHighlightsBtn: document.getElementById("clearHighlightsBtn"),
+    sensitiveNoticeBanner: document.getElementById("sensitiveNoticeBanner"),
+    blockedFallbackCard: document.getElementById("blockedFallbackCard"),
+    captureFallbackBtn: document.getElementById("captureFallbackBtn"),
+    dismissFallbackBtn: document.getElementById("dismissFallbackBtn"),
     gapInput: document.getElementById("gapInput"),
+    toneSelect: document.getElementById("toneSelect"),
     previewBtn: document.getElementById("previewBtn"),
-    voiceRecordBtn: document.getElementById("voiceRecordBtn"),
-    voiceUploadBtn: document.getElementById("voiceUploadBtn"),
-    voiceFileInput: document.getElementById("voiceFileInput"),
-    voiceReadbackToggle: document.getElementById("voiceReadbackToggle"),
-    speakSummaryBtn: document.getElementById("speakSummaryBtn"),
-    voiceStatus: document.getElementById("voiceStatus"),
-    scanStatus: document.getElementById("scanStatus"),
     planSourcePill: document.getElementById("planSourcePill"),
+    scanStatus: document.getElementById("scanStatus"),
     missingWrap: document.getElementById("missingWrap"),
+    saveCheckedProfileBtn: document.getElementById("saveCheckedProfileBtn"),
     missingPills: document.getElementById("missingPills"),
     fieldList: document.getElementById("fieldList"),
+    screenshotWrap: document.getElementById("screenshotWrap"),
+    clearScreenshotBtn: document.getElementById("clearScreenshotBtn"),
+    screenshotSummary: document.getElementById("screenshotSummary"),
+    screenshotList: document.getElementById("screenshotList"),
     approveFillBtn: document.getElementById("approveFillBtn"),
-    fillCopyFallbackBtn: document.getElementById("fillCopyFallbackBtn"),
     undoFillBtn: document.getElementById("undoFillBtn"),
     reopenOnboardingBtn: document.getElementById("reopenOnboardingBtn"),
+    settingsUploadDocBtn: document.getElementById("settingsUploadDocBtn"),
+    settingsPasteToggleBtn: document.getElementById("settingsPasteToggleBtn"),
+    settingsPasteWrap: document.getElementById("settingsPasteWrap"),
+    settingsPasteCloseBtn: document.getElementById("settingsPasteCloseBtn"),
+    settingsPasteText: document.getElementById("settingsPasteText"),
+    settingsExtractPasteBtn: document.getElementById("settingsExtractPasteBtn"),
+    settingsPasteCancelBtn: document.getElementById("settingsPasteCancelBtn"),
+    settingsImportCard: document.getElementById("settingsImportCard"),
+    settingsStagedList: document.getElementById("settingsStagedList"),
+    saveSettingsImportBtn: document.getElementById("saveSettingsImportBtn"),
+    discardSettingsImportBtn: document.getElementById("discardSettingsImportBtn"),
     addVaultFieldBtn: document.getElementById("addVaultFieldBtn"),
     addVaultForm: document.getElementById("addVaultForm"),
     newFieldLabel: document.getElementById("newFieldLabel"),
@@ -167,13 +307,8 @@ function initElements() {
     vaultList: document.getElementById("vaultList"),
     wipeDataBtn: document.getElementById("wipeDataBtn"),
     vaultStatus: document.getElementById("vaultStatus"),
-    companionEnabledToggle: document.getElementById("companionEnabledToggle"),
-    autoGreetToggle: document.getElementById("autoGreetToggle"),
-    companionSleepBtn: document.getElementById("companionSleepBtn"),
-    companionStatus: document.getElementById("companionStatus"),
     apiStatusPill: document.getElementById("apiStatusPill"),
     apiKeyInput: document.getElementById("apiKeyInput"),
-    proxyUrlInput: document.getElementById("proxyUrlInput"),
     toggleKeyBtn: document.getElementById("toggleKeyBtn"),
     saveApiBtn: document.getElementById("saveApiBtn"),
     testApiBtn: document.getElementById("testApiBtn"),
@@ -182,6 +317,7 @@ function initElements() {
 }
 
 function setStatus(el, text, tone = "") {
+  if (!el) return;
   el.textContent = text;
   el.className = tone ? `status-line ${tone}` : "status-line";
 }
@@ -197,28 +333,26 @@ function switchTab(target) {
 }
 
 function updateOnboardingVisibility() {
-  const shouldShow = !onboardingDismissed && vaultEntries.length === 0;
+  const shouldShow = !onboardingDismissed && vaultEntries.length === 0 && !hasSavedKey;
   els.onboardingCard.classList.toggle("hidden", !shouldShow);
 }
 
 function updateVaultSummary() {
   const activeCount = vaultEntries.filter((e) => e.enabled !== false && String(e.value || "").trim()).length;
-  els.vaultSummaryPill.textContent = `${activeCount} vault ${activeCount === 1 ? "field" : "fields"}`;
+  els.vaultSummaryPill.textContent = formatProfileBadge(activeCount);
   els.vaultSummaryPill.className = `pill ${activeCount > 0 ? "pill-sage" : "pill-muted"}`;
 }
 
-function updateApiPill(apiKey, proxyUrl) {
-  const hasProxy = Boolean(proxyUrl && proxyUrl.trim());
+function updateApiPills(apiKey) {
   const hasKey = Boolean(apiKey && apiKey.trim());
-  if (hasProxy) {
-    els.apiStatusPill.textContent = "Proxy ready";
-    els.apiStatusPill.className = "pill pill-sage";
-  } else if (hasKey) {
-    els.apiStatusPill.textContent = "Sarvam 105B ready";
-    els.apiStatusPill.className = "pill pill-sage";
-  } else {
-    els.apiStatusPill.textContent = "Local mode";
-    els.apiStatusPill.className = "pill pill-muted";
+  hasSavedKey = hasKey;
+  const label = hasKey ? "Gemini ready" : "Offline";
+  const cls = hasKey ? "pill pill-sage" : "pill pill-muted";
+  els.apiStatusPill.textContent = label;
+  els.apiStatusPill.className = cls;
+  if (els.topApiPill) {
+    els.topApiPill.textContent = label;
+    els.topApiPill.className = cls;
   }
 }
 
@@ -229,27 +363,74 @@ function applyPlanSourceBadge(source) {
     return;
   }
   els.planSourcePill.classList.remove("hidden");
-  if (activePlanSource === "sarvam-105b" || activePlanSource === "sarvam-105b-proxy") {
-    els.planSourcePill.textContent = "Sarvam 105B";
+  if (activePlanSource === "gemini-byok" || activePlanSource === "gemini-proxy") {
+    els.planSourcePill.textContent = "Vault + Gemini";
     els.planSourcePill.className = "pill pill-sage";
   } else if (activePlanSource === "fallback-local") {
     els.planSourcePill.textContent = "Local Fallback";
     els.planSourcePill.className = "pill pill-amber";
   } else {
-    els.planSourcePill.textContent = "Local Vault";
-    els.planSourcePill.className = "pill pill-muted";
+    els.planSourcePill.textContent = "Saved Info";
+    els.planSourcePill.className = "pill pill-sage";
+  }
+}
+
+function updateBanners() {
+  if (els.sensitiveNoticeBanner) {
+    els.sensitiveNoticeBanner.textContent = CALM_SENSITIVE_NOTICE;
+    els.sensitiveNoticeBanner.classList.toggle("hidden", skippedSensitiveCount <= 0);
+  }
+  if (els.blockedFallbackCard) {
+    const showFallback =
+      screenshotQuestions.length === 0 &&
+      (activeStatusMessage !== "" || lastScanFailed || scannedFields.length > 0) &&
+      shouldOfferScreenshotFallback({
+        fieldsCount: scannedFields.length,
+        iframeCount,
+        scanFailed: lastScanFailed,
+        dismissed: fallbackDismissed
+      });
+    els.blockedFallbackCard.classList.toggle("hidden", !showFallback);
+  }
+}
+
+function updatePresetChips() {
+  if (typeof document === "undefined" || !els.gapInput) return;
+  const parts = new Set(
+    els.gapInput.value
+      .split(";")
+      .map((p) => p.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  for (const btn of document.querySelectorAll("[data-preset]")) {
+    const active = parts.has(String(btn.dataset.preset || "").trim().toLowerCase());
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
   }
 }
 
 function updateActionButtonStates() {
+  const hasScanned = scannedFields.length > 0;
+  const hasBlankQuestions = canDraftBlankQuestions({ scannedFields, previewItems });
   const hasPreview = previewItems.length > 0;
-  els.previewBtn.disabled = scannedFields.length === 0;
+  const canUndo = activeAppliedCount > 0;
+
+  els.previewBtn.disabled = !hasBlankQuestions;
+  els.previewBtn.title = hasBlankQuestions
+    ? "Drafts answers with Gemini for empty boxes on this form (review before filling)."
+    : hasScanned
+      ? "All scanned boxes already have proposed answers."
+      : "Scan This Form first — drafts answers with Gemini for empty boxes on this form.";
+
   els.approveFillBtn.disabled = !hasPreview;
-  els.fillCopyFallbackBtn.disabled = !hasPreview;
-  els.undoFillBtn.disabled = activeAppliedCount <= 0;
-  if (els.speakSummaryBtn) {
-    els.speakSummaryBtn.disabled = !(lastSpokenText || activeStatusMessage);
-  }
+  els.approveFillBtn.title = hasPreview
+    ? "Approve and fill highlighted answers into the form (never submits)"
+    : "Scan This Form first to preview answers";
+
+  els.undoFillBtn.disabled = !canUndo;
+  els.undoFillBtn.title = canUndo
+    ? "Undo applied form & text changes back to Amber preview"
+    : "Approve & Fill first to enable Undo";
 }
 
 async function persistCurrentSessionState() {
@@ -259,6 +440,14 @@ async function persistCurrentSessionState() {
     scannedFields,
     previewItems,
     missingFields: missingDetails,
+    pendingMissingIds,
+    saveToProfileIds: Array.from(saveToProfileIds),
+    screenshotQuestions,
+    screenshotSummary,
+    skippedSensitiveCount,
+    iframeCount,
+    scanFailed: lastScanFailed,
+    fallbackDismissed,
     gapInstruction: els.gapInput.value.trim(),
     planSource: activePlanSource,
     statusMessage: activeStatusMessage,
@@ -267,46 +456,257 @@ async function persistCurrentSessionState() {
   });
 }
 
-function renderMissingPills() {
+async function copyTextWithFallback(text) {
+  if (!text) return false;
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_err) {
+      // Fall through to DOM textarea fallback.
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  try {
+    ta.select();
+    return typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+  } catch (_err) {
+    return false;
+  } finally {
+    document.body.removeChild(ta);
+  }
+}
+
+function renderStagedRows(listEl, items, emptyText, onChanged) {
+  if (!listEl) return;
+  listEl.textContent = "";
+
+  if (items.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "empty-note";
+    empty.textContent = emptyText;
+    listEl.appendChild(empty);
+    return;
+  }
+
+  items.forEach((entry, index) => {
+    const li = document.createElement("li");
+    li.className = "vault-item";
+
+    const row = document.createElement("div");
+    row.className = "preview-row-line";
+
+    const lblInput = document.createElement("input");
+    lblInput.type = "text";
+    lblInput.value = entry.label;
+    lblInput.placeholder = "Label";
+    lblInput.addEventListener("input", () => {
+      items[index].label = lblInput.value;
+    });
+
+    const valInput = document.createElement("input");
+    valInput.type = "text";
+    valInput.value = entry.value;
+    valInput.placeholder = "Value";
+    valInput.addEventListener("input", () => {
+      items[index].value = valInput.value;
+    });
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-ghost btn-xs";
+    removeBtn.textContent = "×";
+    removeBtn.title = "Remove row";
+    removeBtn.addEventListener("click", () => {
+      items.splice(index, 1);
+      onChanged();
+    });
+
+    row.append(lblInput, valInput, removeBtn);
+    li.appendChild(row);
+    listEl.appendChild(li);
+  });
+}
+
+function renderStagedOnboardingList() {
+  renderStagedRows(
+    els.obStagedList,
+    stagedOnboardingEntries,
+    'No details added yet — click "Upload Resume / Doc" or "+ Add Info".',
+    renderStagedOnboardingList
+  );
+}
+
+function renderStagedSettingsList() {
+  if (els.settingsImportCard) {
+    els.settingsImportCard.classList.toggle("hidden", stagedSettingsEntries.length === 0);
+  }
+  renderStagedRows(
+    els.settingsStagedList,
+    stagedSettingsEntries,
+    "No extracted items pending.",
+    renderStagedSettingsList
+  );
+}
+
+export function computePendingMissingIds(fields = [], filledItems = [], explicitMissing = []) {
+  const filledIds = new Set(
+    (Array.isArray(filledItems) ? filledItems : [])
+      .filter((item) => item && item.id && String(item.value ?? "").trim() !== "")
+      .map((item) => item.id)
+  );
+  const explicitSet = new Set(
+    (Array.isArray(explicitMissing) ? explicitMissing : []).map((m) => m?.id).filter(Boolean)
+  );
+  return (Array.isArray(fields) ? fields : [])
+    .filter((f) => f && f.id && (!filledIds.has(f.id) || explicitSet.has(f.id)))
+    .map((f) => f.id);
+}
+
+function updateSaveCheckedButton() {
+  if (!els.saveCheckedProfileBtn) return;
+  const count = Array.from(saveToProfileIds).filter((id) => {
+    const item = previewItems.find((p) => p.id === id);
+    return item && String(item.value || "").trim() !== "";
+  }).length;
+  els.saveCheckedProfileBtn.classList.toggle("hidden", count === 0);
+  els.saveCheckedProfileBtn.textContent = count > 0 ? `Save to profile (${count})` : "Save to profile";
+}
+
+function renderMissingDetails() {
   els.missingPills.textContent = "";
   if (scannedFields.length === 0) {
     els.missingWrap.classList.add("hidden");
+    updateSaveCheckedButton();
+    return;
+  }
+
+  const missingSet = new Set(pendingMissingIds);
+  const missing = scannedFields.filter((f) => missingSet.has(f.id));
+  if (missing.length === 0) {
+    els.missingWrap.classList.add("hidden");
+    updateSaveCheckedButton();
     return;
   }
 
   const reasonById = new Map(missingDetails.map((m) => [m.id, m.reason || m.question || ""]));
-  const filledIds = new Set(previewItems.map((i) => i.id));
-  const missing = scannedFields.filter((f) => !filledIds.has(f.id));
-  if (missing.length === 0) {
-    els.missingWrap.classList.add("hidden");
-    return;
-  }
+  const valueById = new Map(previewItems.map((i) => [i.id, String(i.value ?? "")]));
 
   els.missingWrap.classList.remove("hidden");
   for (const field of missing) {
-    const pill = document.createElement("span");
-    pill.className = "pill pill-amber";
-    pill.textContent = field.label || field.id;
+    const row = document.createElement("div");
+    row.className = "missing-row";
+
+    const top = document.createElement("div");
+    top.className = "missing-row-top";
+
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "missing-label";
+    labelSpan.textContent = field.label || field.id;
     const reason = reasonById.get(field.id);
-    if (reason) {
-      pill.title = reason;
+    if (reason) labelSpan.title = reason;
+
+    const saveToggle = document.createElement("label");
+    saveToggle.className = "save-profile-toggle";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.dataset.saveProfileId = field.id;
+    checkbox.checked = saveToProfileIds.has(field.id);
+
+    const toggleText = document.createElement("span");
+    toggleText.textContent = "Save to profile";
+    saveToggle.append(checkbox, toggleText);
+
+    top.append(labelSpan, saveToggle);
+    row.appendChild(top);
+
+    const isMultiLine = field.tag === "textarea" || field.tag === "contenteditable";
+    const inputEl = document.createElement(isMultiLine ? "textarea" : "input");
+    if (isMultiLine) {
+      inputEl.rows = 2;
+    } else {
+      inputEl.type = "text";
     }
-    els.missingPills.appendChild(pill);
+    inputEl.className = "missing-value-input";
+    inputEl.dataset.missingFieldId = field.id;
+    inputEl.placeholder = `Enter ${field.label || "detail"}...`;
+    inputEl.value = valueById.get(field.id) || "";
+
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked && isSensitiveText(`${field.label || ""} ${inputEl.value}`)) {
+        checkbox.checked = false;
+        saveToProfileIds.delete(field.id);
+        skippedSensitiveCount = Math.max(1, skippedSensitiveCount);
+        updateBanners();
+        setScanStatus(getSensitiveWarning(`${field.label || ""} ${inputEl.value}`), "warn");
+        updateSaveCheckedButton();
+        return;
+      }
+      if (checkbox.checked) saveToProfileIds.add(field.id);
+      else saveToProfileIds.delete(field.id);
+      updateSaveCheckedButton();
+      persistCurrentSessionState().catch(() => {});
+    });
+
+    inputEl.addEventListener("input", () => {
+      const nextVal = inputEl.value;
+      if (checkbox.checked && isSensitiveText(`${field.label || ""} ${nextVal}`)) {
+        checkbox.checked = false;
+        saveToProfileIds.delete(field.id);
+        skippedSensitiveCount = Math.max(1, skippedSensitiveCount);
+        updateBanners();
+        setScanStatus(getSensitiveWarning(`${field.label || ""} ${nextVal}`), "warn");
+      }
+      const listInput = Array.from(els.fieldList.querySelectorAll(".preview-input")).find(
+        (el) => el.dataset.fieldId === field.id
+      );
+      if (listInput) listInput.value = nextVal;
+      syncPreviewFromInputs(true, { refreshMissing: false });
+      updateSaveCheckedButton();
+    });
+
+    row.appendChild(inputEl);
+    els.missingPills.appendChild(row);
   }
+
+  updateSaveCheckedButton();
 }
 
-function syncPreviewFromInputs(shouldPersist = true) {
+function syncPreviewFromInputs(shouldPersist = true, { refreshMissing = true, fromListInputId = "" } = {}) {
+  const previousTrust = new Map(previewItems.map((item) => [item.id, item]));
   const inputs = els.fieldList.querySelectorAll(".preview-input");
   const updated = [];
   for (const input of inputs) {
     const value = input.value.trim();
+    if (fromListInputId && input.dataset.fieldId === fromListInputId && els.missingPills) {
+      const missingInput = Array.from(els.missingPills.querySelectorAll("[data-missing-field-id]")).find(
+        (el) => el.dataset.missingFieldId === fromListInputId
+      );
+      if (missingInput && missingInput.value !== input.value) {
+        missingInput.value = input.value;
+      }
+    }
     if (value) {
-      updated.push({ id: input.dataset.fieldId, value });
+      const prev = previousTrust.get(input.dataset.fieldId);
+      updated.push({
+        id: input.dataset.fieldId,
+        value,
+        trust: prev?.trust || "draft",
+        source: prev?.source || "manual"
+      });
     }
   }
   previewItems = updated;
   updateActionButtonStates();
-  renderMissingPills();
+  updateSaveCheckedButton();
+  if (refreshMissing) {
+    renderMissingDetails();
+  }
   if (shouldPersist) {
     persistCurrentSessionState().catch(() => {});
   }
@@ -318,18 +718,20 @@ function renderScannedFields(fields, planItems = []) {
   els.fieldList.textContent = "";
 
   if (fields.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "empty-note";
-    empty.textContent = "No visible, non-sensitive editable fields detected on this page.";
-    els.fieldList.appendChild(empty);
-    renderMissingPills();
+    renderMissingDetails();
     return;
   }
 
   for (const field of fields) {
     const match = planById.get(field.id);
+    const trust = match ? (match.trust === "verified" ? "verified" : "draft") : "";
     const li = document.createElement("li");
-    li.className = match ? "field-item has-preview" : "field-item";
+    li.className =
+      trust === "verified"
+        ? "field-item has-verified"
+        : trust === "draft"
+          ? "field-item has-draft"
+          : "field-item";
 
     const top = document.createElement("div");
     top.className = "field-top";
@@ -339,18 +741,45 @@ function renderScannedFields(fields, planItems = []) {
     labelSpan.textContent = field.label || field.id;
     labelSpan.title = field.placeholder ? `${field.label} (${field.placeholder})` : field.label;
 
-    const metaSpan = document.createElement("span");
-    metaSpan.className = "field-meta";
-    metaSpan.textContent = `${field.id} · ${field.type}`;
+    const tools = document.createElement("div");
+    tools.className = "field-tools";
 
-    top.append(labelSpan, metaSpan);
+    if (match) {
+      const badge = document.createElement("span");
+      badge.className = trust === "verified" ? "pill pill-sage" : "pill pill-amber";
+      badge.textContent = trust === "verified" ? "Verified Vault" : "Needs Review";
+      tools.appendChild(badge);
+    }
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-ghost btn-xs";
+    copyBtn.textContent = "Copy";
+    copyBtn.title = "Copy value to clipboard";
+    copyBtn.addEventListener("click", async () => {
+      const ok = await copyTextWithFallback(previewInput.value);
+      setStatus(els.scanStatus, ok ? `Copied "${field.label}".` : "Copy unavailable.", ok ? "ok" : "warn");
+    });
+
+    const regenBtn = document.createElement("button");
+    regenBtn.type = "button";
+    regenBtn.className = "btn btn-ghost btn-xs";
+    regenBtn.textContent = "↻";
+    regenBtn.title = "Regenerate answer with Gemini";
+    regenBtn.addEventListener("click", () => {
+      handleDraftMissingOrRegenerate({ targetFieldId: field.id }).catch(() => {});
+    });
+
+    tools.append(copyBtn, regenBtn);
+    top.append(labelSpan, tools);
     li.appendChild(top);
 
     const proposedValue = match ? String(match.value ?? "") : "";
     const isMultiLine =
       field.tag === "textarea" ||
       field.tag === "contenteditable" ||
-      /\r?\n/.test(proposedValue);
+      /\r?\n/.test(proposedValue) ||
+      proposedValue.length > 75;
 
     const previewInput = document.createElement(isMultiLine ? "textarea" : "input");
     if (isMultiLine) {
@@ -360,15 +789,104 @@ function renderScannedFields(fields, planItems = []) {
     }
     previewInput.className = "preview-input";
     previewInput.dataset.fieldId = field.id;
-    previewInput.placeholder = "Proposed or manual value";
+    previewInput.placeholder = "Enter or draft answer...";
     previewInput.value = proposedValue;
-    previewInput.addEventListener("input", syncPreviewFromInputs);
+    previewInput.addEventListener("input", () =>
+      syncPreviewFromInputs(true, { refreshMissing: false, fromListInputId: field.id })
+    );
 
     li.appendChild(previewInput);
     els.fieldList.appendChild(li);
   }
 
-  renderMissingPills();
+  renderMissingDetails();
+}
+
+function renderScreenshotResults() {
+  if (!els.screenshotWrap) return;
+  const hasQuestions = screenshotQuestions.length > 0;
+  els.screenshotWrap.classList.toggle("hidden", !hasQuestions);
+  els.screenshotSummary.textContent = screenshotSummary || "";
+  els.screenshotList.textContent = "";
+  if (!hasQuestions) return;
+
+  for (const [idx, item] of screenshotQuestions.entries()) {
+    const li = document.createElement("li");
+    li.className = "field-item has-draft";
+
+    const top = document.createElement("div");
+    top.className = "field-top";
+
+    const lbl = document.createElement("span");
+    lbl.className = "field-label";
+    lbl.textContent = item.label || "Question";
+
+    const tools = document.createElement("div");
+    tools.className = "field-tools";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-secondary btn-xs";
+    copyBtn.textContent = "Copy";
+
+    const regenBtn = document.createElement("button");
+    regenBtn.type = "button";
+    regenBtn.className = "btn btn-ghost btn-xs";
+    regenBtn.textContent = "↻";
+    regenBtn.title = "Regenerate answer with Gemini";
+
+    tools.append(copyBtn, regenBtn);
+    top.append(lbl, tools);
+
+    const ta = document.createElement("textarea");
+    ta.className = "preview-input";
+    ta.rows = Math.min(4, Math.max(2, String(item.draft || "").split(/\r?\n/).length));
+    ta.value = String(item.draft || "");
+    ta.addEventListener("input", () => {
+      item.draft = ta.value;
+      persistCurrentSessionState().catch(() => {});
+    });
+
+    copyBtn.addEventListener("click", async () => {
+      const ok = await copyTextWithFallback(ta.value);
+      setStatus(els.scanStatus, ok ? `Copied "${item.label}".` : "Copy unavailable.", ok ? "ok" : "warn");
+    });
+
+    regenBtn.addEventListener("click", async () => {
+      setStatus(els.scanStatus, `Regenerating "${item.label}"...`);
+      try {
+        const answerPreferences = parseAnswerPreferences({
+          tone: els.toneSelect?.value || draftTone,
+          customInstructions: els.gapInput.value.trim()
+        });
+        const res = await chrome.runtime.sendMessage({
+          type: "PD_REGENERATE_FIELD",
+          fields: [{ id: `shot_${idx}`, tag: "textarea", type: "textarea", label: item.label || "Question" }],
+          vaultEntries,
+          profileVaultText: vaultEntriesToText(vaultEntries),
+          gapInstruction: answerPreferences.customInstructions,
+          tone: answerPreferences.tone,
+          answerPreferences,
+          targetFieldId: `shot_${idx}`,
+          forceGemini: true
+        });
+        const nextVal = res?.plan?.filled?.[0]?.value;
+        if (nextVal) {
+          item.draft = nextVal;
+          ta.value = nextVal;
+          await persistCurrentSessionState();
+          setStatus(els.scanStatus, `Regenerated "${item.label}".`, "ok");
+        } else {
+          setStatus(els.scanStatus, "Connect Gemini AI or add an instruction to regenerate.", "warn");
+        }
+      } catch (err) {
+        setStatus(els.scanStatus, err?.message || "Regenerate failed.", "err");
+      }
+    });
+
+    li.append(top, ta);
+    els.screenshotList.appendChild(li);
+  }
 }
 
 async function persistVaultEntries() {
@@ -384,7 +902,7 @@ function renderVaultList() {
   if (vaultEntries.length === 0) {
     const empty = document.createElement("li");
     empty.className = "empty-note";
-    empty.textContent = "No saved fields yet. Click + to add one.";
+    empty.textContent = 'No saved info yet. Click "+ Upload Document" or "+ Add Field".';
     els.vaultList.appendChild(empty);
     return;
   }
@@ -414,13 +932,13 @@ function renderVaultList() {
 
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
-    removeBtn.className = "btn btn-ghost btn-sm";
+    removeBtn.className = "btn btn-ghost btn-xs";
     removeBtn.textContent = "Remove";
     removeBtn.addEventListener("click", async () => {
       vaultEntries.splice(index, 1);
       await persistVaultEntries();
       renderVaultList();
-      setStatus(els.vaultStatus, "Removed vault entry.", "warn");
+      setStatus(els.vaultStatus, "Removed saved field.", "warn");
     });
 
     top.append(toggleLabel, removeBtn);
@@ -432,7 +950,7 @@ function renderVaultList() {
       const nextVal = valueInput.value.trim();
       if (isSensitiveText(`${entry.label} ${nextVal}`)) {
         valueInput.value = entry.value;
-        setStatus(els.vaultStatus, "Sensitive IDs, passwords, OTPs, or CVVs cannot be stored.", "err");
+        setStatus(els.vaultStatus, getSensitiveWarning(`${entry.label} ${nextVal}`), "err");
         return;
       }
       vaultEntries[index].value = nextVal;
@@ -449,7 +967,7 @@ async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) throw new Error("No active browser tab found.");
   if (tab.url && /^(chrome|edge|brave|opera|about|devtools):/i.test(tab.url)) {
-    throw new Error("Browser internal pages cannot be scanned. Open a standard webpage.");
+    throw new Error("Browser internal page detected — open a form or click Take Screenshot.");
   }
   return tab;
 }
@@ -463,92 +981,30 @@ async function sendMessageToTab(tabId, message) {
   }
 }
 
-function updateCompanionUI() {
-  const resolved = selectedPet || "panda";
-  if (els.petOnboardingBar) {
-    els.petOnboardingBar.classList.toggle("hidden", Boolean(selectedPet));
-  }
-  if (els.companionEnabledToggle) {
-    els.companionEnabledToggle.checked = companionEnabled;
-  }
-  if (els.autoGreetToggle) {
-    els.autoGreetToggle.checked = autoGreetEnabled;
-  }
-  if (els.companionSleepBtn) {
-    els.companionSleepBtn.textContent = petSleeping ? "☀️ Wake Pet" : "💤 Sleep";
-  }
-  if (typeof document !== "undefined") {
-    for (const btn of document.querySelectorAll("[data-pet-setting]")) {
-      btn.classList.toggle("active", btn.dataset.petSetting === resolved);
-    }
-    for (const btn of document.querySelectorAll("[data-pet-pick]")) {
-      btn.classList.toggle("active", btn.dataset.petPick === resolved);
-    }
-  }
-}
-
-async function syncCompanionPrefs(updates = {}) {
-  const res = await chrome.runtime.sendMessage({
-    type: "PD_SET_COMPANION_PREFS",
-    ...updates
-  });
-  const prefs = res?.prefs || {
-    selectedPet: updates.selectedPet ?? selectedPet,
-    resolvedPet: updates.selectedPet ?? selectedPet ?? "panda",
-    petSleeping: updates.petSleeping ?? petSleeping,
-    companionEnabled: updates.companionEnabled ?? companionEnabled,
-    autoGreetEnabled: updates.autoGreetEnabled ?? autoGreetEnabled,
-    voiceReadbackEnabled
-  };
-  selectedPet = prefs.selectedPet;
-  petSleeping = Boolean(prefs.petSleeping);
-  companionEnabled = prefs.companionEnabled !== false;
-  autoGreetEnabled = Boolean(prefs.autoGreetEnabled);
-  updateCompanionUI();
-
-  try {
-    const tab = await getActiveTab();
-    await sendMessageToTab(tab.id, { type: "PD_COMPANION_SYNC", prefs });
-  } catch (_err) {
-    // Active tab may be browser-internal or not scannable.
-  }
-}
-
 async function hydrate() {
   const data = await chrome.storage.local.get([
     STORAGE_KEYS.VAULT_ENTRIES,
     STORAGE_KEYS.ONBOARDING_DISMISSED,
     STORAGE_KEYS.API_KEY,
-    STORAGE_KEYS.PROXY_URL,
-    STORAGE_KEYS.VOICE_READBACK,
-    STORAGE_KEYS.SELECTED_PET,
-    STORAGE_KEYS.PET_SLEEPING,
-    STORAGE_KEYS.COMPANION_ENABLED,
-    STORAGE_KEYS.AUTO_GREET
+    STORAGE_KEYS.TONE
   ]);
 
   vaultEntries = Array.isArray(data[STORAGE_KEYS.VAULT_ENTRIES]) ? data[STORAGE_KEYS.VAULT_ENTRIES] : [];
   onboardingDismissed = Boolean(data[STORAGE_KEYS.ONBOARDING_DISMISSED]);
-  voiceReadbackEnabled = data[STORAGE_KEYS.VOICE_READBACK] !== false;
-  selectedPet = ["panda", "dog", "cat", "bear"].includes(data[STORAGE_KEYS.SELECTED_PET])
-    ? data[STORAGE_KEYS.SELECTED_PET]
-    : null;
-  petSleeping = Boolean(data[STORAGE_KEYS.PET_SLEEPING]);
-  companionEnabled = data[STORAGE_KEYS.COMPANION_ENABLED] !== false;
-  autoGreetEnabled = Boolean(data[STORAGE_KEYS.AUTO_GREET]);
+  draftTone = typeof data[STORAGE_KEYS.TONE] === "string" ? data[STORAGE_KEYS.TONE] : "concise";
 
-  if (els.voiceReadbackToggle) {
-    els.voiceReadbackToggle.checked = voiceReadbackEnabled;
+  if (els.toneSelect) {
+    els.toneSelect.value = draftTone === "formal" ? "professional" : draftTone;
   }
-  updateCompanionUI();
 
   const savedKey = typeof data[STORAGE_KEYS.API_KEY] === "string" ? data[STORAGE_KEYS.API_KEY] : "";
-  const savedProxy = typeof data[STORAGE_KEYS.PROXY_URL] === "string" ? data[STORAGE_KEYS.PROXY_URL] : "";
   els.apiKeyInput.value = savedKey;
-  els.proxyUrlInput.value = savedProxy;
+  if (els.obApiKeyInput && savedKey) els.obApiKeyInput.value = savedKey;
 
-  updateApiPill(savedKey, savedProxy);
+  updateApiPills(savedKey);
   updateOnboardingVisibility();
+  renderStagedOnboardingList();
+  renderStagedSettingsList();
   renderVaultList();
 
   try {
@@ -559,24 +1015,43 @@ async function hydrate() {
       sessionState &&
       (sessionState.tabId === tab.id || (sessionState.pageUrl && sessionState.pageUrl === (tab.url || "")));
 
-    if (matchesTab && sessionState.scannedFields.length > 0) {
+    if (matchesTab && sessionState.gapInstruction && els.gapInput) {
+      els.gapInput.value = sessionState.gapInstruction;
+      updatePresetChips();
+    }
+
+    if (matchesTab && (sessionState.scannedFields.length > 0 || (sessionState.screenshotQuestions || []).length > 0 || sessionState.scanFailed)) {
       scannedFields = sessionState.scannedFields;
       previewItems = Array.isArray(sessionState.previewItems) ? sessionState.previewItems : [];
       missingDetails = Array.isArray(sessionState.missingFields) ? sessionState.missingFields : [];
+      pendingMissingIds = Array.isArray(sessionState.pendingMissingIds)
+        ? sessionState.pendingMissingIds
+        : computePendingMissingIds(scannedFields, previewItems, missingDetails);
+      saveToProfileIds = new Set(Array.isArray(sessionState.saveToProfileIds) ? sessionState.saveToProfileIds : []);
+      screenshotQuestions = Array.isArray(sessionState.screenshotQuestions) ? sessionState.screenshotQuestions : [];
+      screenshotSummary = sessionState.screenshotSummary || "";
+      skippedSensitiveCount = Number(sessionState.skippedSensitiveCount || 0);
+      iframeCount = Number(sessionState.iframeCount || 0);
+      lastScanFailed = Boolean(sessionState.scanFailed);
+      fallbackDismissed = Boolean(sessionState.fallbackDismissed);
       els.gapInput.value = sessionState.gapInstruction || "";
+      updatePresetChips();
       activeAppliedCount = Number(sessionState.appliedCount || 0);
       if (sessionState.statusMessage) {
         activeStatusMessage = sessionState.statusMessage;
         activeStatusTone = sessionState.statusTone || "";
-        lastSpokenText = sessionState.statusMessage;
-        setStatus(els.scanStatus, activeStatusMessage, activeStatusTone);
+        setScanStatus(activeStatusMessage, activeStatusTone, {
+          missingApiKey: activeStatusMessage === MISSING_GEMINI_KEY_ERROR
+        });
       }
+      updateBanners();
       renderScannedFields(scannedFields, previewItems);
+      renderScreenshotResults();
       applyPlanSourceBadge(sessionState.planSource || "");
       updateActionButtonStates();
     }
   } catch (_err) {
-    // Active tab may be a browser-internal page; ignore session restore in that case.
+    // Active tab may be browser-internal; keep UI clean.
   }
 }
 
@@ -584,44 +1059,202 @@ async function handleIgnoreOnboarding() {
   onboardingDismissed = true;
   await chrome.storage.local.set({ [STORAGE_KEYS.ONBOARDING_DISMISSED]: true });
   updateOnboardingVisibility();
+  switchTab("fill");
 }
 
-async function handleSaveOnboarding() {
-  const candidates = [
-    { label: "Name", value: els.obName.value.trim() },
-    { label: "Email", value: els.obEmail.value.trim() },
-    { label: "Role", value: els.obRole.value.trim() },
-    { label: "Links", value: els.obLinks.value.trim() },
-    { label: "Bio", value: els.obBio.value.trim() }
-  ].filter((item) => item.value.length > 0);
+async function handleOnboardingSaveAndTest() {
+  const apiKey = els.obApiKeyInput.value.trim();
+  if (!apiKey) {
+    setStatus(els.obApiStatus, "Paste your Gemini API key first, or click Skip for now.", "warn");
+    return;
+  }
+  setStatus(els.obApiStatus, `Testing ${GEMINI_DEFAULT_MODEL}...`);
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "PD_TEST_CONNECTION",
+      apiKey,
+      model: GEMINI_DEFAULT_MODEL
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error || "Connection test failed.");
+    }
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.API_KEY]: apiKey,
+      [STORAGE_KEYS.MODEL]: GEMINI_DEFAULT_MODEL
+    });
+    els.apiKeyInput.value = apiKey;
+    updateApiPills(apiKey);
+    setStatus(els.obApiStatus, `Connected (${GEMINI_DEFAULT_MODEL}, ${res.latencyMs}ms).`, "ok");
+  } catch (err) {
+    setStatus(els.obApiStatus, err?.message || "Connection test failed.", "err");
+  }
+}
 
-  if (candidates.length === 0) {
-    setStatus(els.onboardingStatus, "Enter at least one field or click Ignore to skip.", "warn");
+function mergeSafeVaultEntries(incomingEntries) {
+  const byKey = new Map(
+    vaultEntries.map((item, idx) => [String(item.label || "").trim().toLowerCase(), idx])
+  );
+  let added = 0;
+  for (const item of incomingEntries) {
+    const label = String(item?.label || "").trim();
+    const value = String(item?.value || "").trim();
+    if (!label || !value || isSensitiveText(`${label} ${value}`)) continue;
+    const key = label.toLowerCase();
+    if (byKey.has(key)) {
+      vaultEntries[byKey.get(key)].value = value;
+      vaultEntries[byKey.get(key)].enabled = true;
+    } else {
+      const idx = vaultEntries.length;
+      vaultEntries.push({
+        id: `v_${Date.now()}_${idx}`,
+        label,
+        value,
+        enabled: true
+      });
+      byKey.set(key, idx);
+    }
+    added += 1;
+  }
+  return added;
+}
+
+async function handleDocumentExtract({ textContent = "", fileBase64 = "", mimeType = "text/plain" }) {
+  const targetStatus = docUploadTarget === "settings" ? els.vaultStatus : els.onboardingStatus;
+  setStatus(targetStatus, "Reading document safely...");
+
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "PD_IMPORT_DOCUMENT",
+      textContent,
+      fileBase64,
+      mimeType,
+      apiKey: els.obApiKeyInput?.value?.trim() || els.apiKeyInput?.value?.trim() || undefined
+    });
+
+    if (!res?.ok) {
+      setStatus(targetStatus, res?.error || "Could not extract details from document.", "err");
+      return;
+    }
+
+    const extracted = Array.isArray(res.entries)
+      ? res.entries.filter((e) => e && e.label && e.value && !isSensitiveText(`${e.label} ${e.value}`))
+      : [];
+
+    if (extracted.length === 0) {
+      setStatus(targetStatus, res.summary || "No safe fields found—add info manually.", "warn");
+      return;
+    }
+
+    const targetList =
+      docUploadTarget === "settings" ? stagedSettingsEntries : stagedOnboardingEntries;
+    for (const item of extracted) {
+      const idx = targetList.findIndex(
+        (e) => e.label.toLowerCase() === item.label.toLowerCase()
+      );
+      if (idx >= 0) targetList[idx].value = item.value;
+      else targetList.push({ label: item.label, value: item.value });
+    }
+
+    if (docUploadTarget === "settings") {
+      renderStagedSettingsList();
+      setStatus(
+        els.vaultStatus,
+        res.summary || `Previewing ${extracted.length} field(s) — click Save Selected Info to store.`,
+        "ok"
+      );
+    } else {
+      renderStagedOnboardingList();
+      setStatus(els.onboardingStatus, res.summary || `Loaded ${extracted.length} field(s) to review.`, "ok");
+    }
+  } catch (err) {
+    setStatus(targetStatus, err?.message || "Document import failed.", "err");
+  }
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+async function handleFileSelected(file) {
+  if (!file) return;
+  const name = String(file.name || "").toLowerCase();
+  const isTextLike =
+    file.type.startsWith("text/") || /\.(txt|md|csv|json)$/i.test(name);
+
+  if (isTextLike) {
+    const textContent = await file.text();
+    await handleDocumentExtract({ textContent, mimeType: "text/plain" });
     return;
   }
 
-  for (const item of candidates) {
+  const buf = await file.arrayBuffer();
+  const fileBase64 = arrayBufferToBase64(buf);
+  const mimeType =
+    file.type ||
+    (name.endsWith(".pdf") ? "application/pdf" : "application/octet-stream");
+  await handleDocumentExtract({ fileBase64, mimeType });
+}
+
+function handleOnboardingCommitCustomField() {
+  const label = els.obNewLabel.value.trim();
+  const value = els.obNewValue.value.trim();
+  if (!label || !value) return;
+
+  if (isSensitiveText(`${label} ${value}`)) {
+    setStatus(els.onboardingStatus, getSensitiveWarning(`${label} ${value}`), "err");
+    return;
+  }
+
+  const existingIdx = stagedOnboardingEntries.findIndex(
+    (e) => e.label.toLowerCase() === label.toLowerCase()
+  );
+  if (existingIdx >= 0) stagedOnboardingEntries[existingIdx].value = value;
+  else stagedOnboardingEntries.push({ label, value });
+
+  els.obNewLabel.value = "";
+  els.obNewValue.value = "";
+  els.obAddFieldForm.classList.add("hidden");
+  renderStagedOnboardingList();
+  setStatus(els.onboardingStatus, `Added "${label}". Click Save Selected Info when ready.`, "ok");
+}
+
+async function handleSaveOnboarding() {
+  const validItems = stagedOnboardingEntries
+    .map((item) => ({
+      label: String(item.label || "").trim(),
+      value: String(item.value || "").trim()
+    }))
+    .filter((item) => item.label && item.value);
+
+  if (validItems.length === 0) {
+    setStatus(els.onboardingStatus, 'Add or upload info above, or click "Skip for now".', "warn");
+    return;
+  }
+
+  for (const item of validItems) {
     if (isSensitiveText(`${item.label} ${item.value}`)) {
-      setStatus(els.onboardingStatus, "Sensitive IDs, passwords, OTPs, or CVVs are not allowed.", "err");
+      setStatus(els.onboardingStatus, getSensitiveWarning(`${item.label} ${item.value}`), "err");
       return;
     }
   }
 
-  vaultEntries = candidates.map((item, idx) => ({
-    id: `v_${Date.now()}_${idx}`,
-    label: item.label,
-    value: item.value,
-    enabled: true
-  }));
+  mergeSafeVaultEntries(validItems);
   onboardingDismissed = true;
   await chrome.storage.local.set({
     [STORAGE_KEYS.VAULT_ENTRIES]: vaultEntries,
     [STORAGE_KEYS.ONBOARDING_DISMISSED]: true
   });
 
+  stagedOnboardingEntries = [];
+  renderStagedOnboardingList();
   renderVaultList();
   updateOnboardingVisibility();
-  setStatus(els.vaultStatus, "Profile saved locally.", "ok");
+  setStatus(els.vaultStatus, "Saved your info locally.", "ok");
 }
 
 async function handleAddVaultSubmit(event) {
@@ -631,21 +1264,16 @@ async function handleAddVaultSubmit(event) {
   if (!label || !value) return;
 
   if (isSensitiveText(`${label} ${value}`)) {
-    setStatus(els.vaultStatus, "Blocked: never store Aadhaar/govt IDs, passwords, OTPs, or CVVs.", "err");
+    setStatus(els.vaultStatus, getSensitiveWarning(`${label} ${value}`), "err");
     return;
   }
 
-  vaultEntries.push({
-    id: `v_${Date.now()}`,
-    label,
-    value,
-    enabled: true
-  });
+  mergeSafeVaultEntries([{ label, value }]);
   await persistVaultEntries();
   renderVaultList();
   els.addVaultForm.reset();
   els.addVaultForm.classList.add("hidden");
-  setStatus(els.vaultStatus, `Added "${label}" to local vault.`, "ok");
+  setStatus(els.vaultStatus, `Saved "${label}".`, "ok");
 }
 
 async function handleWipeData() {
@@ -653,100 +1281,180 @@ async function handleWipeData() {
     STORAGE_KEYS.VAULT_ENTRIES,
     STORAGE_KEYS.ONBOARDING_DISMISSED,
     STORAGE_KEYS.API_KEY,
-    STORAGE_KEYS.PROXY_URL,
-    STORAGE_KEYS.VOICE_READBACK,
-    STORAGE_KEYS.SELECTED_PET,
-    STORAGE_KEYS.PET_SLEEPING,
-    STORAGE_KEYS.COMPANION_ENABLED,
-    STORAGE_KEYS.AUTO_GREET
+    STORAGE_KEYS.MODEL,
+    STORAGE_KEYS.TONE
   ]);
   await clearPopupSessionState();
   vaultEntries = [];
+  stagedOnboardingEntries = [];
+  stagedSettingsEntries = [];
   onboardingDismissed = false;
-  voiceReadbackEnabled = true;
-  selectedPet = null;
-  petSleeping = false;
-  companionEnabled = true;
-  autoGreetEnabled = false;
+  draftTone = "concise";
   scannedFields = [];
   previewItems = [];
   missingDetails = [];
+  pendingMissingIds = [];
+  saveToProfileIds.clear();
+  screenshotQuestions = [];
+  screenshotSummary = "";
+  skippedSensitiveCount = 0;
+  iframeCount = 0;
   activeAppliedCount = 0;
-  lastSpokenText = "";
   els.apiKeyInput.value = "";
-  els.proxyUrlInput.value = "";
-  if (els.voiceReadbackToggle) els.voiceReadbackToggle.checked = true;
-  if (els.voiceStatus) setStatus(els.voiceStatus, "");
-  updateCompanionUI();
+  if (els.obApiKeyInput) els.obApiKeyInput.value = "";
+  lastScanFailed = false;
+  fallbackDismissed = false;
+  if (els.toneSelect) {
+    els.toneSelect.value = draftTone === "formal" ? "professional" : draftTone;
+  }
+  updateBanners();
   applyPlanSourceBadge("");
+  renderStagedOnboardingList();
+  renderStagedSettingsList();
   renderScannedFields([]);
+  renderScreenshotResults();
   updateActionButtonStates();
-  updateApiPill("", "");
+  updateApiPills("");
   renderVaultList();
   updateOnboardingVisibility();
-  setStatus(els.vaultStatus, "All local vault and API settings wiped.", "warn");
+  setStatus(els.vaultStatus, "Cleared your saved info and API settings.", "warn");
 }
 
-function setScanStatus(text, tone = "") {
+function openConnectGeminiSetup() {
+  switchTab("settings");
+  const target = els.apiKeyInput || (typeof document !== "undefined" ? document.getElementById("apiHeading") : null);
+  target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  els.apiKeyInput?.focus?.();
+}
+
+export function renderMissingKeyBanner(statusEl, onOpenSetup) {
+  if (!statusEl) return;
+  statusEl.textContent = `${MISSING_GEMINI_KEY_ERROR} `;
+  statusEl.className = "status-line err";
+  if (typeof document !== "undefined" && typeof statusEl.appendChild === "function") {
+    const jumpBtn = document.createElement("button");
+    jumpBtn.type = "button";
+    jumpBtn.className = "btn-link";
+    jumpBtn.textContent = "Open My Profile & Setup → Connect Gemini AI";
+    jumpBtn.addEventListener("click", () => onOpenSetup?.());
+    statusEl.appendChild(jumpBtn);
+  }
+}
+
+function setScanStatus(text, tone = "", { missingApiKey = false } = {}) {
   activeStatusMessage = text;
-  activeStatusTone = tone;
+  activeStatusTone = missingApiKey ? "err" : tone;
+  if (missingApiKey) {
+    activeStatusMessage = MISSING_GEMINI_KEY_ERROR;
+    renderMissingKeyBanner(els.scanStatus, openConnectGeminiSetup);
+    return;
+  }
   setStatus(els.scanStatus, text, tone);
 }
 
 async function handleScanPage() {
-  setScanStatus("Scanning active tab...");
+  setScanStatus("Scanning this form...");
   applyPlanSourceBadge("");
   previewItems = [];
   missingDetails = [];
+  pendingMissingIds = [];
+  saveToProfileIds.clear();
   activeAppliedCount = 0;
+  lastScanFailed = false;
+  fallbackDismissed = false;
   updateActionButtonStates();
+  updateBanners();
 
   try {
     const tab = await getActiveTab();
     activeTabInfo = { tabId: tab.id, pageUrl: tab.url || "" };
     const res = await sendMessageToTab(tab.id, { type: "PD_SCAN" });
     scannedFields = Array.isArray(res?.fields) ? res.fields : [];
+    skippedSensitiveCount = Number(res?.skippedSensitiveCount || 0);
+    iframeCount = Number(res?.iframeCount || 0);
+    pendingMissingIds = scannedFields.map((f) => f.id);
     renderScannedFields(scannedFields);
     updateActionButtonStates();
-    setScanStatus(
-      scannedFields.length > 0
-        ? `Found ${scannedFields.length} editable field(s). Click Preview Plan.`
-        : "No editable form, input, or textarea fields found.",
-      scannedFields.length > 0 ? "ok" : "warn"
-    );
-    await persistCurrentSessionState();
+
+    if (scannedFields.length === 0) {
+      setScanStatus(
+        iframeCount > 0
+          ? "Fields live inside an embedded frame — capture below for copy-ready answers."
+          : "No fillable fields detected here — capture below for copy-ready answers.",
+        "warn"
+      );
+      updateBanners();
+      await persistCurrentSessionState();
+      return;
+    }
+
+    updateBanners();
+    await handleDraftMissingOrRegenerate({ forceGemini: false });
   } catch (err) {
     scannedFields = [];
+    lastScanFailed = true;
     renderScannedFields([]);
     updateActionButtonStates();
-    setScanStatus(err?.message || "Could not scan this page.", "err");
+    setScanStatus(err?.message || "This form could not be scanned directly.", "warn");
+    updateBanners();
+    await persistCurrentSessionState();
   }
 }
 
-async function handlePreviewPlan() {
+async function handleDraftMissingOrRegenerate({ targetFieldId = "", forceGemini = false } = {}) {
   if (scannedFields.length === 0) return;
-  setScanStatus("Planning preview...");
+  syncPreviewFromInputs(false);
+
+  if ((forceGemini || targetFieldId) && !hasSavedKey) {
+    setScanStatus(MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
+    await persistCurrentSessionState();
+    return;
+  }
+
+  setScanStatus(
+    targetFieldId ? "Rewriting answer with Gemini..." : "Preparing answers & highlights..."
+  );
 
   try {
+    const answerPreferences = parseAnswerPreferences({
+      tone: els.toneSelect?.value || draftTone,
+      customInstructions: els.gapInput.value.trim()
+    });
     const response = await chrome.runtime.sendMessage({
-      type: "PD_PLAN_FILL",
+      type: targetFieldId ? "PD_REGENERATE_FIELD" : "PD_PLAN_FILL",
       fields: scannedFields,
       vaultEntries,
       profileVaultText: vaultEntriesToText(vaultEntries),
-      gapInstruction: els.gapInput.value.trim(),
-      pet: selectedPet || "panda",
-      situation: scannedFields.length >= 6 ? "long-form" : "standard"
+      gapInstruction: answerPreferences.customInstructions,
+      tone: answerPreferences.tone,
+      answerPreferences,
+      existingFills: previewItems,
+      targetFieldId,
+      forceGemini
     });
 
+    if (response?.missingApiKey && !response?.ok) {
+      setScanStatus(response.error || MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
+      await persistCurrentSessionState();
+      return;
+    }
+
     if (!response?.ok || !response.plan) {
-      throw new Error(response?.error || "Failed to generate preview plan.");
+      throw new Error(response?.error || "Could not prepare answers.");
     }
 
     const plan = response.plan;
-    previewItems = (plan.filled || []).map(({ id, value }) => ({ id, value }));
+    previewItems = (plan.filled || []).map(({ id, value, trust, source }) => ({
+      id,
+      value,
+      trust: trust || "draft",
+      source: source || "vault"
+    }));
     missingDetails = Array.isArray(plan.missing) ? plan.missing : [];
+    pendingMissingIds = computePendingMissingIds(scannedFields, previewItems, missingDetails);
     activeAppliedCount = 0;
-    renderScannedFields(scannedFields, plan.filled || []);
+
+    renderScannedFields(scannedFields, previewItems);
     syncPreviewFromInputs(false);
 
     const tab = await getActiveTab();
@@ -754,89 +1462,180 @@ async function handlePreviewPlan() {
     await sendMessageToTab(tab.id, { type: "PD_PREVIEW", filled: previewItems });
 
     applyPlanSourceBadge(response.source);
-    const baseMsg = plan.companionLine || plan.voice_summary || `Prepared ${previewItems.length} field(s).`;
-    const suffix = response.fallbackReason ? ` (Fallback: ${response.fallbackReason})` : "";
-    lastSpokenText = baseMsg;
-    setScanStatus(`${baseMsg}${suffix}`, previewItems.length > 0 ? "ok" : "warn");
+    if (response.missingApiKey) {
+      setScanStatus(MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
+    } else {
+      const baseMsg = plan.summary || `Ready: ${previewItems.length} answer(s) highlighted in Amber.`;
+      const suffix = response.fallbackReason ? ` (${response.fallbackReason})` : "";
+      setScanStatus(`${baseMsg}${suffix}`, previewItems.length > 0 ? "ok" : "warn");
+    }
     updateActionButtonStates();
     await persistCurrentSessionState();
-    if (voiceReadbackEnabled) {
-      speakSummary(baseMsg).catch(() => {});
-    }
   } catch (err) {
-    setScanStatus(err?.message || "Preview failed.", "err");
+    setScanStatus(err?.message || "Could not write answers.", "err");
   }
 }
 
-async function copyTextWithFallback(text) {
-  if (!text) return false;
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (_err) {
-      // Fall through to DOM textarea copy fallback.
-    }
+async function handleCaptureFallback() {
+  if (!hasSavedKey) {
+    setScanStatus(MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
+    await persistCurrentSessionState();
+    return;
   }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
-  document.body.removeChild(ta);
-  return ok;
+
+  setScanStatus("Capturing screenshot & reading form questions...");
+  try {
+    const answerPreferences = parseAnswerPreferences({
+      tone: els.toneSelect?.value || draftTone,
+      customInstructions: els.gapInput.value.trim()
+    });
+    const res = await chrome.runtime.sendMessage({
+      type: "PD_CAPTURE_AND_EXTRACT",
+      userInstruction: answerPreferences.customInstructions,
+      tone: answerPreferences.tone,
+      answerPreferences
+    });
+
+    screenshotQuestions = Array.isArray(res?.questions) ? res.questions : [];
+    screenshotSummary = res?.summary || res?.error || "";
+    renderScreenshotResults();
+    updateBanners();
+
+    if (res?.missingApiKey) {
+      setScanStatus(res.error || MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
+    } else if (res?.ok && screenshotQuestions.length > 0) {
+      setScanStatus(screenshotSummary, "ok");
+    } else if (screenshotQuestions.length > 0) {
+      setScanStatus(res?.error || "Showing your saved info for copy & paste.", "warn");
+    } else {
+      setScanStatus(res?.error || "No questions found in screenshot.", "warn");
+    }
+    await persistCurrentSessionState();
+  } catch (err) {
+    setScanStatus(err?.message || "Screenshot capture failed.", "err");
+  }
+}
+
+async function saveCheckedDetailsToProfile({ explicit = false } = {}) {
+  const fieldById = new Map(scannedFields.map((f) => [f.id, f]));
+  const valueById = new Map(previewItems.map((p) => [p.id, String(p.value || "").trim()]));
+  const checkedCandidates = [];
+  const checkedIds = [];
+
+  for (const fieldId of saveToProfileIds) {
+    const field = fieldById.get(fieldId);
+    const val = valueById.get(fieldId) || "";
+    if (!field || !val) continue;
+    checkedCandidates.push({ label: field.label || field.id, value: val });
+    checkedIds.push(fieldId);
+  }
+
+  if (checkedCandidates.length === 0) {
+    if (explicit) setScanStatus("Enter a value and tick Save to profile first.", "warn");
+    return { savedCount: 0, blockedCount: 0 };
+  }
+
+  const { safeEntries, blockedCount, blockedPasswordCount } = partitionSafeProfileSaves(checkedCandidates);
+  const blockedWarning =
+    blockedPasswordCount > 0 ? PASSWORD_WARNING_NOTICE : CALM_SENSITIVE_NOTICE;
+  if (blockedCount > 0) {
+    skippedSensitiveCount += blockedCount;
+    updateBanners();
+    setScanStatus(blockedWarning, "warn");
+  }
+
+  let savedCount = 0;
+  if (safeEntries.length > 0) {
+    savedCount = mergeSafeVaultEntries(safeEntries);
+    await persistVaultEntries();
+    renderVaultList();
+    for (const id of checkedIds) {
+      const f = fieldById.get(id);
+      const val = valueById.get(id) || "";
+      if (f && !isSensitiveText(`${f.label || ""} ${val}`)) {
+        saveToProfileIds.delete(id);
+      }
+    }
+    updateSaveCheckedButton();
+    renderMissingDetails();
+    if (explicit && blockedCount === 0) {
+      setScanStatus(`Saved ${savedCount} detail(s) to your profile for future forms.`, "ok");
+    }
+    await persistCurrentSessionState();
+  }
+
+  return { savedCount, blockedCount, blockedPasswordCount };
 }
 
 async function handleApproveAndFill() {
-  syncPreviewFromInputs(false);
-  if (previewItems.length === 0) return;
+  syncPreviewFromInputs(false, { refreshMissing: false });
+  if (previewItems.length === 0) {
+    if (!hasSavedKey) {
+      setScanStatus(MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
+      await persistCurrentSessionState();
+    }
+    return;
+  }
+
+  const hasNonLocalFill = previewItems.some((item) => item.source === "gemini");
+  if (!hasSavedKey && hasNonLocalFill) {
+    setScanStatus(MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
+    await persistCurrentSessionState();
+    return;
+  }
+
+  const fieldById = new Map(scannedFields.map((f) => [f.id, f]));
+  const safePreviewItems = [];
+  let blockedSensitiveTyped = 0;
+  let blockedPasswordTyped = 0;
+  for (const item of previewItems) {
+    const f = fieldById.get(item.id);
+    const combined = `${f?.label || ""} ${item.value}`;
+    if (isSensitiveText(combined)) {
+      blockedSensitiveTyped += 1;
+      if (isPasswordText(combined)) blockedPasswordTyped += 1;
+      saveToProfileIds.delete(item.id);
+    } else {
+      safePreviewItems.push(item);
+    }
+  }
+  if (blockedSensitiveTyped > 0) {
+    skippedSensitiveCount += blockedSensitiveTyped;
+    updateBanners();
+  }
+
+  const { savedCount, blockedCount, blockedPasswordCount } = await saveCheckedDetailsToProfile({ explicit: false });
+  const effectiveWarning =
+    blockedPasswordTyped > 0 || blockedPasswordCount > 0
+      ? PASSWORD_WARNING_NOTICE
+      : CALM_SENSITIVE_NOTICE;
+  if (safePreviewItems.length === 0) {
+    if (blockedSensitiveTyped > 0 || blockedCount > 0) {
+      setScanStatus(effectiveWarning, "warn");
+    }
+    return;
+  }
 
   try {
     const tab = await getActiveTab();
-    const res = await sendMessageToTab(tab.id, { type: "PD_APPLY", filled: previewItems });
+    const res = await sendMessageToTab(tab.id, { type: "PD_APPLY", filled: safePreviewItems });
     activeAppliedCount = Number(res?.applied || 0);
+    const savedNote = savedCount > 0 ? ` Saved ${savedCount} to profile.` : "";
+    const sensitiveNote =
+      blockedSensitiveTyped > 0 || blockedCount > 0 ? ` ${effectiveWarning}` : "";
     const msg =
       activeAppliedCount > 0
-        ? `Applied ${activeAppliedCount} field(s). Review the page and submit manually.`
-        : "0 fields applied. Re-click Scan Page if the page reloaded.";
-    lastSpokenText = msg;
+        ? `Filled ${activeAppliedCount} field(s).${savedNote}${sensitiveNote} Check the page before you submit.`
+        : "Could not write directly — use per-field Copy buttons.";
     updateActionButtonStates();
-    setScanStatus(msg, activeAppliedCount > 0 ? "ok" : "warn");
-    await persistCurrentSessionState();
-    if (voiceReadbackEnabled && activeAppliedCount > 0) {
-      speakSummary(msg).catch(() => {});
+    if (!hasSavedKey && pendingMissingIds.length > 0 && blockedSensitiveTyped === 0 && blockedCount === 0) {
+      setScanStatus(MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
+    } else {
+      setScanStatus(msg, activeAppliedCount > 0 ? "ok" : "warn");
     }
-  } catch (err) {
-    setScanStatus(err?.message || "Failed to apply values.", "err");
-  }
-}
-
-async function handleFillAndCopyFallback() {
-  syncPreviewFromInputs(false);
-  if (previewItems.length === 0) return;
-
-  try {
-    const tab = await getActiveTab();
-    const res = await sendMessageToTab(tab.id, { type: "PD_APPLY", filled: previewItems });
-    activeAppliedCount = Number(res?.applied || 0);
-
-    const clipText = buildCopyFallbackText({ scannedFields, previewItems });
-    const copied = await copyTextWithFallback(clipText);
-    const msg = copied
-      ? `Applied ${activeAppliedCount} field(s) and copied ${previewItems.length} fallback value(s) to clipboard.`
-      : `Applied ${activeAppliedCount} field(s). Clipboard copy unavailable.`;
-    lastSpokenText = msg;
-    updateActionButtonStates();
-    setScanStatus(msg, copied ? "ok" : "warn");
     await persistCurrentSessionState();
-    if (voiceReadbackEnabled) {
-      speakSummary(msg).catch(() => {});
-    }
   } catch (err) {
-    setScanStatus(err?.message || "Fill + Copy Fallback failed.", "err");
+    setScanStatus(err?.message || "Direct fill blocked — use Copy buttons.", "err");
   }
 }
 
@@ -846,7 +1645,7 @@ async function handleUndo() {
     const res = await sendMessageToTab(tab.id, { type: "PD_UNDO" });
     activeAppliedCount = 0;
     updateActionButtonStates();
-    setScanStatus(`Reverted ${Number(res?.undone || 0)} field(s) to preview.`, "warn");
+    setScanStatus(`Undid ${Number(res?.undone || 0)} field(s) back to Amber preview.`, "warn");
     await persistCurrentSessionState();
   } catch (err) {
     setScanStatus(err?.message || "Undo failed.", "err");
@@ -857,234 +1656,61 @@ async function handleClearHighlights() {
   try {
     const tab = await getActiveTab();
     await sendMessageToTab(tab.id, { type: "PD_CLEAR_HIGHLIGHTS" });
-    previewItems = [];
-    missingDetails = [];
-    activeAppliedCount = 0;
-    applyPlanSourceBadge("");
-    renderScannedFields(scannedFields);
-    updateActionButtonStates();
-    setScanStatus("Cleared highlights.");
-    await persistCurrentSessionState();
-  } catch (err) {
-    setScanStatus(err?.message || "Could not clear highlights.", "err");
+  } catch (_err) {
+    // Ignore tab clear errors on blocked pages.
   }
-}
-
-async function ensureProxyPermission(proxyUrl) {
-  if (!proxyUrl) return true;
-  if (!/^https?:\/\//i.test(proxyUrl)) {
-    setStatus(els.apiStatus, "Proxy URL must start with http:// or https://.", "err");
-    return false;
-  }
-  if (typeof chrome !== "undefined" && chrome.permissions?.request) {
-    const originPattern = `${new URL(proxyUrl).origin}/*`;
-    const granted = await chrome.permissions.request({ origins: [originPattern] });
-    if (!granted) {
-      setStatus(els.apiStatus, "Host permission denied for custom proxy URL.", "err");
-      return false;
-    }
-  }
-  return true;
+  const cleared = await clearScanSessionOnly();
+  scannedFields = cleared.scannedFields;
+  previewItems = cleared.previewItems;
+  missingDetails = cleared.missingDetails;
+  pendingMissingIds = cleared.pendingMissingIds;
+  saveToProfileIds.clear();
+  screenshotQuestions = cleared.screenshotQuestions;
+  screenshotSummary = cleared.screenshotSummary;
+  skippedSensitiveCount = cleared.skippedSensitiveCount;
+  iframeCount = cleared.iframeCount;
+  lastScanFailed = cleared.lastScanFailed;
+  fallbackDismissed = cleared.fallbackDismissed;
+  activeAppliedCount = cleared.activeAppliedCount;
+  if (els.gapInput) els.gapInput.value = "";
+  updatePresetChips();
+  applyPlanSourceBadge("");
+  updateBanners();
+  renderScannedFields([]);
+  renderScreenshotResults();
+  updateActionButtonStates();
+  updateVaultSummary();
+  setScanStatus("Cleared current scan and drafts (saved profile kept).");
 }
 
 async function handleSaveApi() {
   const apiKey = els.apiKeyInput.value.trim();
-  const proxyUrl = els.proxyUrlInput.value.trim();
-
-  if (!(await ensureProxyPermission(proxyUrl))) {
-    return;
-  }
 
   await chrome.storage.local.set({
     [STORAGE_KEYS.API_KEY]: apiKey,
-    [STORAGE_KEYS.PROXY_URL]: proxyUrl
+    [STORAGE_KEYS.MODEL]: GEMINI_DEFAULT_MODEL
   });
-  updateApiPill(apiKey, proxyUrl);
-  setStatus(els.apiStatus, "API settings saved locally.", "ok");
+  updateApiPills(apiKey);
+  updateOnboardingVisibility();
+  setStatus(els.apiStatus, "Saved Gemini setup in your browser.", "ok");
 }
 
 async function handleTestApi() {
   const apiKey = els.apiKeyInput.value.trim();
-  const proxyUrl = els.proxyUrlInput.value.trim();
-  if (!(await ensureProxyPermission(proxyUrl))) {
-    return;
-  }
-  setStatus(els.apiStatus, "Testing Sarvam 105B connection...");
+  setStatus(els.apiStatus, `Testing ${GEMINI_DEFAULT_MODEL}...`);
 
   try {
     const res = await chrome.runtime.sendMessage({
       type: "PD_TEST_CONNECTION",
       apiKey,
-      proxyUrl
+      model: GEMINI_DEFAULT_MODEL
     });
     if (!res?.ok) {
       throw new Error(res?.error || "Connection test failed.");
     }
-    setStatus(
-      els.apiStatus,
-      `Connected (${res.model} via ${res.mode}, ${res.latencyMs}ms).`,
-      "ok"
-    );
+    setStatus(els.apiStatus, `Connected (${res.model}, ${res.latencyMs}ms).`, "ok");
   } catch (err) {
     setStatus(els.apiStatus, err?.message || "Connection test failed.", "err");
-  }
-}
-
-async function blobToBase64(blob) {
-  const buffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-async function transcribeAudioBlob(blob, fileName = "voice-note.webm") {
-  if (!blob || blob.size === 0) {
-    setStatus(els.voiceStatus, "No audio recorded.", "warn");
-    return;
-  }
-
-  setStatus(els.voiceStatus, "Transcribing with Sarvam Saaras...");
-  try {
-    const audioBase64 = await blobToBase64(blob);
-    const res = await chrome.runtime.sendMessage({
-      type: "PD_VOICE_STT",
-      audioBase64,
-      mimeType: blob.type || "audio/webm",
-      fileName
-    });
-
-    if (!res?.ok || !res.transcript) {
-      setStatus(els.voiceStatus, res?.error || "Voice transcription unavailable; type in Gap-Fill Note.", "warn");
-      return;
-    }
-
-    const existing = els.gapInput.value.trim();
-    els.gapInput.value = existing ? `${existing}; ${res.transcript}` : res.transcript;
-    setStatus(els.voiceStatus, `Saaras (${res.model}): "${res.transcript}"`, "ok");
-    await persistCurrentSessionState();
-
-    if (scannedFields.length > 0) {
-      await handlePreviewPlan();
-    }
-  } catch (err) {
-    setStatus(els.voiceStatus, err?.message || "Voice transcription failed.", "err");
-  }
-}
-
-function stopActiveRecording() {
-  if (mediaRecorder && mediaRecorder.state !== "inactive") {
-    mediaRecorder.stop();
-  }
-  if (mediaStream) {
-    for (const track of mediaStream.getTracks()) {
-      track.stop();
-    }
-    mediaStream = null;
-  }
-  if (els.voiceRecordBtn) {
-    els.voiceRecordBtn.textContent = "Voice Input (Saaras)";
-    els.voiceRecordBtn.classList.remove("btn-recording");
-  }
-}
-
-async function handleToggleVoiceRecord() {
-  if (mediaRecorder && mediaRecorder.state === "recording") {
-    stopActiveRecording();
-    return;
-  }
-
-  if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-    setStatus(els.voiceStatus, "Mic recording unavailable here — use Audio File upload instead.", "warn");
-    return;
-  }
-
-  try {
-    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    recordedChunks = [];
-    const preferredMime = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
-    mediaRecorder = preferredMime
-      ? new MediaRecorder(mediaStream, { mimeType: preferredMime })
-      : new MediaRecorder(mediaStream);
-
-    mediaRecorder.ondataavailable = (evt) => {
-      if (evt.data && evt.data.size > 0) {
-        recordedChunks.push(evt.data);
-      }
-    };
-
-    mediaRecorder.onstop = () => {
-      const mimeType = mediaRecorder?.mimeType || "audio/webm";
-      const blob = new Blob(recordedChunks, { type: mimeType });
-      recordedChunks = [];
-      mediaRecorder = null;
-      transcribeAudioBlob(blob, "voice-note.webm").catch(() => {});
-    };
-
-    mediaRecorder.start();
-    els.voiceRecordBtn.textContent = "Stop & Transcribe";
-    els.voiceRecordBtn.classList.add("btn-recording");
-    setStatus(els.voiceStatus, "Listening... click Stop & Transcribe when done.");
-  } catch (_err) {
-    stopActiveRecording();
-    setStatus(
-      els.voiceStatus,
-      "Use the Floating Companion mic on the page, or upload an Audio File.",
-      "warn"
-    );
-  }
-}
-
-async function speakWithBrowserFallback(text) {
-  if (typeof window !== "undefined" && window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined") {
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
-    return true;
-  }
-  return false;
-}
-
-async function speakSummary(text) {
-  const cleanText = String(text || lastSpokenText || activeStatusMessage || "").trim();
-  if (!cleanText) return;
-
-  if (activeAudioPlayer) {
-    activeAudioPlayer.pause();
-    activeAudioPlayer = null;
-  }
-
-  setStatus(els.voiceStatus, "Synthesizing readback with Sarvam Bulbul...");
-  try {
-    const res = await chrome.runtime.sendMessage({
-      type: "PD_VOICE_TTS",
-      text: cleanText
-    });
-
-    if (res?.ok && res.audioDataUrl && typeof Audio !== "undefined") {
-      activeAudioPlayer = new Audio(res.audioDataUrl);
-      await activeAudioPlayer.play();
-      setStatus(els.voiceStatus, `Readback played (${res.model}).`, "ok");
-      return;
-    }
-
-    const spokeLocal = await speakWithBrowserFallback(cleanText);
-    setStatus(
-      els.voiceStatus,
-      spokeLocal
-        ? "Played via browser speech fallback."
-        : res?.error || "Voice readback unavailable.",
-      "warn"
-    );
-  } catch (_err) {
-    const spokeLocal = await speakWithBrowserFallback(cleanText);
-    setStatus(
-      els.voiceStatus,
-      spokeLocal ? "Played via browser speech fallback." : "Voice readback failed.",
-      "warn"
-    );
   }
 }
 
@@ -1094,11 +1720,104 @@ if (typeof document !== "undefined") {
   els.tabFill.addEventListener("click", () => switchTab("fill"));
   els.tabSettings.addEventListener("click", () => switchTab("settings"));
   els.ignoreOnboardingBtn.addEventListener("click", handleIgnoreOnboarding);
-  els.saveOnboardingBtn.addEventListener("click", handleSaveOnboarding);
+  els.obSaveTestBtn?.addEventListener("click", () => handleOnboardingSaveAndTest().catch(() => {}));
+  els.obUploadDocBtn?.addEventListener("click", () => {
+    docUploadTarget = "onboarding";
+    els.docFileInput?.click();
+  });
+  els.settingsUploadDocBtn?.addEventListener("click", () => {
+    docUploadTarget = "settings";
+    els.docFileInput?.click();
+  });
+  els.settingsPasteToggleBtn?.addEventListener("click", () => {
+    const isHidden = els.settingsPasteWrap?.classList.contains("hidden");
+    if (isHidden) {
+      els.settingsPasteWrap.classList.remove("hidden");
+      els.settingsPasteToggleBtn?.setAttribute("aria-expanded", "true");
+      els.settingsPasteText?.focus();
+    } else {
+      closePasteTextBox({
+        wrapEl: els.settingsPasteWrap,
+        statusEl: els.vaultStatus,
+        triggerBtn: els.settingsPasteToggleBtn,
+        shouldFocusTrigger: false
+      });
+    }
+  });
+  const dismissSettingsPaste = () =>
+    closePasteTextBox({
+      wrapEl: els.settingsPasteWrap,
+      statusEl: els.vaultStatus,
+      triggerBtn: els.settingsPasteToggleBtn,
+      shouldFocusTrigger: true
+    });
+  els.settingsPasteCloseBtn?.addEventListener("click", dismissSettingsPaste);
+  els.settingsPasteCancelBtn?.addEventListener("click", dismissSettingsPaste);
+  els.settingsPasteWrap?.addEventListener("keydown", (evt) => {
+    if (evt.key === "Escape") {
+      evt.preventDefault();
+      dismissSettingsPaste();
+    }
+  });
+  els.settingsExtractPasteBtn?.addEventListener("click", () => {
+    docUploadTarget = "settings";
+    handleDocumentExtract({ textContent: els.settingsPasteText.value }).catch(() => {});
+  });
+  els.saveSettingsImportBtn?.addEventListener("click", async () => {
+    const valid = stagedSettingsEntries
+      .map((item) => ({
+        label: String(item.label || "").trim(),
+        value: String(item.value || "").trim()
+      }))
+      .filter((item) => item.label && item.value);
+    for (const item of valid) {
+      if (isSensitiveText(`${item.label} ${item.value}`)) {
+        setStatus(els.vaultStatus, getSensitiveWarning(`${item.label} ${item.value}`), "err");
+        return;
+      }
+    }
+    const count = mergeSafeVaultEntries(valid);
+    stagedSettingsEntries = [];
+    if (els.settingsPasteText) els.settingsPasteText.value = "";
+    els.settingsPasteWrap?.classList.add("hidden");
+    await persistVaultEntries();
+    renderStagedSettingsList();
+    renderVaultList();
+    setStatus(els.vaultStatus, `Saved ${count} extracted field(s) locally.`, "ok");
+  });
+  els.discardSettingsImportBtn?.addEventListener("click", () => {
+    stagedSettingsEntries = [];
+    renderStagedSettingsList();
+    setStatus(els.vaultStatus, "Discarded extracted preview.");
+  });
+  els.docFileInput?.addEventListener("change", async (evt) => {
+    const file = evt.target?.files?.[0];
+    if (file) {
+      await handleFileSelected(file);
+      evt.target.value = "";
+    }
+  });
+  els.obPasteToggleBtn?.addEventListener("click", () => {
+    els.obPasteWrap.classList.toggle("hidden");
+    els.obPasteText.focus();
+  });
+  els.obExtractPasteBtn?.addEventListener("click", () => {
+    handleDocumentExtract({ textContent: els.obPasteText.value }).catch(() => {});
+  });
+  els.obAddFieldBtn?.addEventListener("click", () => {
+    els.obAddFieldForm.classList.toggle("hidden");
+    els.obNewLabel.focus();
+  });
+  els.obCommitFieldBtn?.addEventListener("click", handleOnboardingCommitCustomField);
+  els.obCancelFieldBtn?.addEventListener("click", () => {
+    els.obAddFieldForm.classList.add("hidden");
+  });
+  els.saveOnboardingBtn.addEventListener("click", () => handleSaveOnboarding().catch(() => {}));
+
   els.reopenOnboardingBtn.addEventListener("click", async () => {
     onboardingDismissed = false;
     await chrome.storage.local.set({ [STORAGE_KEYS.ONBOARDING_DISMISSED]: false });
-    updateOnboardingVisibility();
+    els.onboardingCard.classList.remove("hidden");
     switchTab("fill");
   });
   els.addVaultFieldBtn.addEventListener("click", () => {
@@ -1112,30 +1831,41 @@ if (typeof document !== "undefined") {
   els.addVaultForm.addEventListener("submit", handleAddVaultSubmit);
   els.wipeDataBtn.addEventListener("click", handleWipeData);
 
-  els.scanPageBtn.addEventListener("click", handleScanPage);
-  els.previewBtn.addEventListener("click", handlePreviewPlan);
-  els.voiceRecordBtn.addEventListener("click", handleToggleVoiceRecord);
-  els.voiceUploadBtn.addEventListener("click", () => els.voiceFileInput.click());
-  els.voiceFileInput.addEventListener("change", async (evt) => {
-    const file = evt.target?.files?.[0];
-    if (file) {
-      await transcribeAudioBlob(file, file.name || "audio.webm");
-      evt.target.value = "";
-    }
+  els.scanPageBtn.addEventListener("click", () => handleScanPage().catch(() => {}));
+  els.gapInput?.addEventListener("input", () => {
+    updatePresetChips();
+    persistCurrentSessionState().catch(() => {});
   });
-  els.voiceReadbackToggle.addEventListener("change", async () => {
-    voiceReadbackEnabled = els.voiceReadbackToggle.checked;
-    await chrome.storage.local.set({ [STORAGE_KEYS.VOICE_READBACK]: voiceReadbackEnabled });
-    setStatus(
-      els.voiceStatus,
-      voiceReadbackEnabled ? "Bulbul voice readback enabled." : "Bulbul voice readback muted."
-    );
+  for (const btn of document.querySelectorAll("[data-preset]")) {
+    btn.addEventListener("click", async () => {
+      els.gapInput.value = applyInstructionPreset(els.gapInput.value, btn.dataset.preset);
+      updatePresetChips();
+      await persistCurrentSessionState();
+    });
+  }
+  els.captureFallbackBtn?.addEventListener("click", () => handleCaptureFallback().catch(() => {}));
+  els.dismissFallbackBtn?.addEventListener("click", async () => {
+    fallbackDismissed = true;
+    updateBanners();
+    await persistCurrentSessionState();
   });
-  els.speakSummaryBtn.addEventListener("click", () => {
-    speakSummary(lastSpokenText || activeStatusMessage).catch(() => {});
+  els.previewBtn.addEventListener("click", () =>
+    handleDraftMissingOrRegenerate({ forceGemini: true }).catch(() => {})
+  );
+  els.toneSelect?.addEventListener("change", async () => {
+    draftTone = els.toneSelect.value;
+    await chrome.storage.local.set({ [STORAGE_KEYS.TONE]: draftTone });
   });
-  els.approveFillBtn.addEventListener("click", handleApproveAndFill);
-  els.fillCopyFallbackBtn.addEventListener("click", handleFillAndCopyFallback);
+  els.clearScreenshotBtn?.addEventListener("click", async () => {
+    screenshotQuestions = [];
+    screenshotSummary = "";
+    renderScreenshotResults();
+    await persistCurrentSessionState();
+  });
+  els.approveFillBtn.addEventListener("click", () => handleApproveAndFill().catch(() => {}));
+  els.saveCheckedProfileBtn?.addEventListener("click", () =>
+    saveCheckedDetailsToProfile({ explicit: true }).catch(() => {})
+  );
   els.undoFillBtn.addEventListener("click", handleUndo);
   els.clearHighlightsBtn.addEventListener("click", handleClearHighlights);
 
@@ -1143,46 +1873,14 @@ if (typeof document !== "undefined") {
     const hidden = els.apiKeyInput.type === "password";
     els.apiKeyInput.type = hidden ? "text" : "password";
     els.toggleKeyBtn.textContent = hidden ? "Hide" : "Show";
+    els.toggleKeyBtn.setAttribute("aria-pressed", String(hidden));
+    els.toggleKeyBtn.setAttribute(
+      "aria-label",
+      hidden ? "Hide Gemini API key" : "Show Gemini API key"
+    );
   });
   els.saveApiBtn.addEventListener("click", handleSaveApi);
   els.testApiBtn.addEventListener("click", handleTestApi);
-
-  els.skipPetPickerBtn?.addEventListener("click", async () => {
-    await syncCompanionPrefs({ selectedPet: "panda" });
-  });
-  for (const btn of document.querySelectorAll("[data-pet-pick]")) {
-    btn.addEventListener("click", async () => {
-      await syncCompanionPrefs({ selectedPet: btn.dataset.petPick, petSleeping: false });
-    });
-  }
-  for (const btn of document.querySelectorAll("[data-pet-setting]")) {
-    btn.addEventListener("click", async () => {
-      await syncCompanionPrefs({ selectedPet: btn.dataset.petSetting, petSleeping: false });
-      setStatus(els.companionStatus, `Switched companion to ${btn.textContent.trim()}.`, "ok");
-    });
-  }
-  els.companionEnabledToggle?.addEventListener("change", async () => {
-    await syncCompanionPrefs({ companionEnabled: els.companionEnabledToggle.checked });
-    setStatus(
-      els.companionStatus,
-      els.companionEnabledToggle.checked ? "Companion visible on pages." : "Companion hidden."
-    );
-  });
-  els.autoGreetToggle?.addEventListener("change", async () => {
-    await syncCompanionPrefs({ autoGreetEnabled: els.autoGreetToggle.checked });
-    setStatus(
-      els.companionStatus,
-      els.autoGreetToggle.checked ? "Auto-greet enabled on open." : "Auto-greet muted."
-    );
-  });
-  els.companionSleepBtn?.addEventListener("click", async () => {
-    const nextSleeping = !petSleeping;
-    await syncCompanionPrefs({ petSleeping: nextSleeping });
-    setStatus(
-      els.companionStatus,
-      nextSleeping ? "Companion is napping in its Pet House." : "Companion is awake!"
-    );
-  });
 
   hydrate().catch((err) => {
     setStatus(els.scanStatus, err?.message || "Failed to initialize popup.", "err");
