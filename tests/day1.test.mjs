@@ -55,7 +55,8 @@ import {
   computePendingMissingIds,
   clearScanSessionOnly,
   closePasteTextBox,
-  renderMissingKeyBanner
+  renderMissingKeyBanner,
+  syncPostScanView
 } from "../panidone-extension/popup.js";
 
 const require = createRequire(import.meta.url);
@@ -655,6 +656,8 @@ test("content.js scans telemetry, skips sensitive inputs, triggers React _valueT
     ]),
     2
   );
+  assert.equal(nameInput.value, "Surya");
+  assert.equal(branchSelect.value, "cse");
   assert.equal(nameInput.style.outline, "2px solid #E09F1F");
   assert.equal(nameInput.getAttribute("data-panidone-status"), "preview");
 
@@ -673,6 +676,14 @@ test("content.js scans telemetry, skips sensitive inputs, triggers React _valueT
   assert.equal(formSubmitted, false);
 
   contentHelpers.clearHighlights();
+  assert.equal(nameInput.style.outline, "");
+
+  // Clear during preview restores original pre-preview webpage values cleanly
+  contentHelpers.previewPlan([{ id: "pd_0", value: "Surya" }]);
+  assert.equal(nameInput.value, "Surya");
+  contentHelpers.revertAllToOriginalValues();
+  contentHelpers.clearHighlights();
+  assert.equal(nameInput.value, "");
   assert.equal(nameInput.style.outline, "");
 
   // Undo also reverts user-added textarea edits/points back to pre-fill state & Amber preview
@@ -761,7 +772,62 @@ test("popup.js session state persistence and popup.html/css editorial review con
     html,
     /<h2 id="scanHeading">Ready to Fill<\/h2>\s*<p class="muted">Open any form or application and click <strong>Scan This Form<\/strong>\.<\/p>/
   );
-  assert.match(html, /<ul id="fieldList" class="field-list"><\/ul>/);
+  assert.doesNotMatch(html, /id="fieldList"/);
+  assert.match(html, /id="missingWrap"/);
+  assert.match(html, /id="scanIntroHead"/);
+  assert.match(html, /id="flowSteps"/);
+  assert.match(css, /#scanCard\.is-post-scan #draftActionRow[\s\S]*order:\s*3/);
+  assert.match(css, /#scanCard\.is-post-scan #detailsHelperNote[\s\S]*order:\s*4/);
+  assert.match(css, /#scanCard\.is-post-scan #missingWrap[\s\S]*order:\s*5/);
+  assert.match(css, /#scanCard\.is-post-scan #approveRow[\s\S]*order:\s*7/);
+
+  // Post-scan collapse hides Ready to Fill header, flow steps, and prior screenshot block
+  const mkClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      toggle(cls, force) {
+        if (force === undefined) {
+          if (set.has(cls)) set.delete(cls);
+          else set.add(cls);
+        } else if (force) set.add(cls);
+        else set.delete(cls);
+      },
+      add(cls) { set.add(cls); },
+      contains(cls) { return set.has(cls); }
+    };
+  };
+  const scanCardMock = { classList: mkClassList() };
+  const introMock = { classList: mkClassList() };
+  const stepsMock = { classList: mkClassList() };
+  const shotMock = { classList: mkClassList() };
+  assert.equal(
+    syncPostScanView({
+      scanCardEl: scanCardMock,
+      introHeadEl: introMock,
+      flowStepsEl: stepsMock,
+      screenshotWrapEl: shotMock,
+      fieldsCount: 3
+    }),
+    true
+  );
+  assert.equal(scanCardMock.classList.contains("is-post-scan"), true);
+  assert.equal(introMock.classList.contains("hidden"), true);
+  assert.equal(stepsMock.classList.contains("hidden"), true);
+  assert.equal(shotMock.classList.contains("hidden"), true);
+
+  assert.equal(
+    syncPostScanView({
+      scanCardEl: scanCardMock,
+      introHeadEl: introMock,
+      flowStepsEl: stepsMock,
+      screenshotWrapEl: shotMock,
+      fieldsCount: 0
+    }),
+    false
+  );
+  assert.equal(scanCardMock.classList.contains("is-post-scan"), false);
+  assert.equal(introMock.classList.contains("hidden"), false);
+  assert.equal(stepsMock.classList.contains("hidden"), false);
   assert.match(html, /No profile yet/);
   assert.equal(formatProfileBadge(0), "No profile yet");
   assert.equal(formatProfileBadge(5), "Profile ready · 5");

@@ -723,3 +723,48 @@ button:focus-visible {
   border: 1px dashed var(--border);
   border-radius: 8px;
 }
+
+#scanCard.is-post-scan #scanActionsRow {
+  order: 1;
+}
+
+#scanCard.is-post-scan #sensitiveNoticeBanner {
+  order: 2;
+}
+
+#scanCard.is-post-scan #draftActionRow {
+  order: 3;
+}
+
+#scanCard.is-post-scan #detailsHelperNote {
+  order: 4;
+}
+
+#scanCard.is-post-scan #missingWrap {
+  order: 5;
+}
+
+#scanCard.is-post-scan #scanStatus {
+  order: 6;
+}
+
+#scanCard.is-post-scan #approveRow {
+  order: 7;
+}
+
+#scanCard.is-post-scan #approveRow .btn-approve {
+  box-shadow: 0 2px 6px rgba(42, 123, 111, 0.28);
+}
+
+#scanCard.is-post-scan #draftControlsBox {
+  order: 8;
+}
+
+#scanCard.is-post-scan #presetRow {
+  order: 9;
+}
+
+#scanCard.is-post-scan #blockedFallbackCard,
+#scanCard.is-post-scan #screenshotWrap {
+  order: 10;
+}

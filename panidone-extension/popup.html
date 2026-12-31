@@ -145,7 +145,7 @@
         </section>
 
         <section id="scanCard" class="card" aria-labelledby="scanHeading">
-          <div class="card-head">
+          <div id="scanIntroHead" class="card-head">
             <div>
               <h2 id="scanHeading">Ready to Fill</h2>
               <p class="muted">Open any form or application and click <strong>Scan This Form</strong>.</p>
@@ -153,13 +153,13 @@
             <span id="fieldCountPill" class="pill pill-muted">0 fields</span>
           </div>
 
-          <div class="flow-steps" aria-label="Quick workflow steps">
+          <div id="flowSteps" class="flow-steps" aria-label="Quick workflow steps">
             <span class="step-chip">1. Scan</span>
             <span class="step-chip">2. Review</span>
             <span class="step-chip">3. Fill</span>
           </div>
 
-          <div class="actions-row">
+          <div id="scanActionsRow" class="actions-row">
             <button id="scanPageBtn" type="button" class="btn btn-primary">Scan This Form</button>
             <button
               id="clearHighlightsBtn"
@@ -189,7 +189,7 @@
             </div>
           </div>
 
-          <div class="draft-controls">
+          <div id="draftControlsBox" class="draft-controls">
             <label class="field-wrap flex-1">
               <span>How should PaniDone answer? (optional)</span>
               <input
@@ -208,14 +208,14 @@
             </label>
           </div>
 
-          <div class="preset-row" role="group" aria-label="Quick answer presets">
+          <div id="presetRow" class="preset-row" role="group" aria-label="Quick answer presets">
             <button type="button" class="preset-chip" data-preset="In 2-3 lines" aria-pressed="false">In 2-3 lines</button>
             <button type="button" class="preset-chip" data-preset="Give in Telugu" aria-pressed="false">Give in Telugu</button>
             <button type="button" class="preset-chip" data-preset="Step by step explain" aria-pressed="false">Step by step explain</button>
             <button type="button" class="preset-chip" data-preset="Plain English" aria-pressed="false">Plain English</button>
           </div>
 
-          <div class="actions-row">
+          <div id="draftActionRow" class="actions-row">
             <button
               id="previewBtn"
               type="button"
@@ -228,7 +228,7 @@
             <span id="planSourcePill" class="pill pill-muted hidden">Local</span>
           </div>
 
-          <p class="helper-note">
+          <p id="detailsHelperNote" class="helper-note">
             Missing info appears here—type it once, and approved details stay saved in your profile &amp; doc for next time.
           </p>
 
@@ -249,10 +249,6 @@
             <div id="missingPills" class="missing-list"></div>
           </div>
 
-          <div class="scroll-panel" aria-label="Scrollable review of answers">
-            <ul id="fieldList" class="field-list"></ul>
-          </div>
-
           <div id="screenshotWrap" class="screenshot-box hidden" aria-live="polite">
             <div class="card-head">
               <span class="missing-title">Copy-Ready Answers</span>
@@ -262,7 +258,7 @@
             <ul id="screenshotList" class="field-list"></ul>
           </div>
 
-          <div class="actions-row">
+          <div id="approveRow" class="actions-row">
             <button
               id="approveFillBtn"
               type="button"

@@ -198,6 +198,23 @@ export function canDraftBlankQuestions({ scannedFields = [], previewItems = [] }
   return fields.some((f) => f && f.id && !filledIds.has(f.id));
 }
 
+export function syncPostScanView({
+  scanCardEl,
+  introHeadEl,
+  flowStepsEl,
+  screenshotWrapEl,
+  fieldsCount = 0
+} = {}) {
+  const isPostScan = Number(fieldsCount) > 0;
+  scanCardEl?.classList?.toggle("is-post-scan", isPostScan);
+  introHeadEl?.classList?.toggle("hidden", isPostScan);
+  flowStepsEl?.classList?.toggle("hidden", isPostScan);
+  if (isPostScan) {
+    screenshotWrapEl?.classList?.add("hidden");
+  }
+  return isPostScan;
+}
+
 /**
  * Formats planned field values as `Label: Value` lines.
  */
@@ -265,6 +282,9 @@ function initElements() {
     obStagedList: document.getElementById("obStagedList"),
     saveOnboardingBtn: document.getElementById("saveOnboardingBtn"),
     onboardingStatus: document.getElementById("onboardingStatus"),
+    scanCard: document.getElementById("scanCard"),
+    scanIntroHead: document.getElementById("scanIntroHead"),
+    flowSteps: document.getElementById("flowSteps"),
     fieldCountPill: document.getElementById("fieldCountPill"),
     scanPageBtn: document.getElementById("scanPageBtn"),
     clearHighlightsBtn: document.getElementById("clearHighlightsBtn"),
@@ -280,7 +300,6 @@ function initElements() {
     missingWrap: document.getElementById("missingWrap"),
     saveCheckedProfileBtn: document.getElementById("saveCheckedProfileBtn"),
     missingPills: document.getElementById("missingPills"),
-    fieldList: document.getElementById("fieldList"),
     screenshotWrap: document.getElementById("screenshotWrap"),
     clearScreenshotBtn: document.getElementById("clearScreenshotBtn"),
     screenshotSummary: document.getElementById("screenshotSummary"),
@@ -662,12 +681,11 @@ function renderMissingDetails() {
         updateBanners();
         setScanStatus(getSensitiveWarning(`${field.label || ""} ${nextVal}`), "warn");
       }
-      const listInput = Array.from(els.fieldList.querySelectorAll(".preview-input")).find(
-        (el) => el.dataset.fieldId === field.id
-      );
-      if (listInput) listInput.value = nextVal;
-      syncPreviewFromInputs(true, { refreshMissing: false });
+      upsertPreviewItem({ id: field.id, value: nextVal, trust: "draft", source: "manual" });
       updateSaveCheckedButton();
+      if (activeTabInfo.tabId) {
+        sendMessageToTab(activeTabInfo.tabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => {});
+      }
     });
 
     row.appendChild(inputEl);
@@ -677,31 +695,43 @@ function renderMissingDetails() {
   updateSaveCheckedButton();
 }
 
-function syncPreviewFromInputs(shouldPersist = true, { refreshMissing = true, fromListInputId = "" } = {}) {
-  const previousTrust = new Map(previewItems.map((item) => [item.id, item]));
-  const inputs = els.fieldList.querySelectorAll(".preview-input");
-  const updated = [];
-  for (const input of inputs) {
-    const value = input.value.trim();
-    if (fromListInputId && input.dataset.fieldId === fromListInputId && els.missingPills) {
-      const missingInput = Array.from(els.missingPills.querySelectorAll("[data-missing-field-id]")).find(
-        (el) => el.dataset.missingFieldId === fromListInputId
-      );
-      if (missingInput && missingInput.value !== input.value) {
-        missingInput.value = input.value;
+function upsertPreviewItem({ id, value, trust = "draft", source = "manual" } = {}) {
+  if (!id) return;
+  const trimmed = String(value ?? "").trim();
+  const idx = previewItems.findIndex((item) => item && item.id === id);
+  if (!trimmed) {
+    if (idx >= 0) previewItems.splice(idx, 1);
+  } else if (idx >= 0) {
+    previewItems[idx] = {
+      ...previewItems[idx],
+      value: trimmed,
+      trust: previewItems[idx].trust || trust,
+      source: previewItems[idx].source || source
+    };
+  } else {
+    previewItems.push({ id, value: trimmed, trust, source });
+  }
+  updateActionButtonStates();
+  updateSaveCheckedButton();
+  persistCurrentSessionState().catch(() => {});
+}
+
+function syncPreviewFromInputs(shouldPersist = true, { refreshMissing = true } = {}) {
+  if (els.missingPills && typeof els.missingPills.querySelectorAll === "function") {
+    const missingInputs = els.missingPills.querySelectorAll("[data-missing-field-id]");
+    for (const input of missingInputs) {
+      const id = input.dataset.missingFieldId;
+      const val = String(input.value ?? "").trim();
+      const idx = previewItems.findIndex((item) => item && item.id === id);
+      if (!val) {
+        if (idx >= 0) previewItems.splice(idx, 1);
+      } else if (idx >= 0) {
+        previewItems[idx] = { ...previewItems[idx], value: val };
+      } else {
+        previewItems.push({ id, value: val, trust: "draft", source: "manual" });
       }
     }
-    if (value) {
-      const prev = previousTrust.get(input.dataset.fieldId);
-      updated.push({
-        id: input.dataset.fieldId,
-        value,
-        trust: prev?.trust || "draft",
-        source: prev?.source || "manual"
-      });
-    }
   }
-  previewItems = updated;
   updateActionButtonStates();
   updateSaveCheckedButton();
   if (refreshMissing) {
@@ -712,93 +742,15 @@ function syncPreviewFromInputs(shouldPersist = true, { refreshMissing = true, fr
   }
 }
 
-function renderScannedFields(fields, planItems = []) {
-  const planById = new Map(planItems.map((i) => [i.id, i]));
+function renderScannedFields(fields) {
   els.fieldCountPill.textContent = `${fields.length} ${fields.length === 1 ? "field" : "fields"}`;
-  els.fieldList.textContent = "";
-
-  if (fields.length === 0) {
-    renderMissingDetails();
-    return;
-  }
-
-  for (const field of fields) {
-    const match = planById.get(field.id);
-    const trust = match ? (match.trust === "verified" ? "verified" : "draft") : "";
-    const li = document.createElement("li");
-    li.className =
-      trust === "verified"
-        ? "field-item has-verified"
-        : trust === "draft"
-          ? "field-item has-draft"
-          : "field-item";
-
-    const top = document.createElement("div");
-    top.className = "field-top";
-
-    const labelSpan = document.createElement("span");
-    labelSpan.className = "field-label";
-    labelSpan.textContent = field.label || field.id;
-    labelSpan.title = field.placeholder ? `${field.label} (${field.placeholder})` : field.label;
-
-    const tools = document.createElement("div");
-    tools.className = "field-tools";
-
-    if (match) {
-      const badge = document.createElement("span");
-      badge.className = trust === "verified" ? "pill pill-sage" : "pill pill-amber";
-      badge.textContent = trust === "verified" ? "Verified Vault" : "Needs Review";
-      tools.appendChild(badge);
-    }
-
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.className = "btn btn-ghost btn-xs";
-    copyBtn.textContent = "Copy";
-    copyBtn.title = "Copy value to clipboard";
-    copyBtn.addEventListener("click", async () => {
-      const ok = await copyTextWithFallback(previewInput.value);
-      setStatus(els.scanStatus, ok ? `Copied "${field.label}".` : "Copy unavailable.", ok ? "ok" : "warn");
-    });
-
-    const regenBtn = document.createElement("button");
-    regenBtn.type = "button";
-    regenBtn.className = "btn btn-ghost btn-xs";
-    regenBtn.textContent = "↻";
-    regenBtn.title = "Regenerate answer with Gemini";
-    regenBtn.addEventListener("click", () => {
-      handleDraftMissingOrRegenerate({ targetFieldId: field.id }).catch(() => {});
-    });
-
-    tools.append(copyBtn, regenBtn);
-    top.append(labelSpan, tools);
-    li.appendChild(top);
-
-    const proposedValue = match ? String(match.value ?? "") : "";
-    const isMultiLine =
-      field.tag === "textarea" ||
-      field.tag === "contenteditable" ||
-      /\r?\n/.test(proposedValue) ||
-      proposedValue.length > 75;
-
-    const previewInput = document.createElement(isMultiLine ? "textarea" : "input");
-    if (isMultiLine) {
-      previewInput.rows = Math.min(4, Math.max(2, proposedValue.split(/\r?\n/).length));
-    } else {
-      previewInput.type = "text";
-    }
-    previewInput.className = "preview-input";
-    previewInput.dataset.fieldId = field.id;
-    previewInput.placeholder = "Enter or draft answer...";
-    previewInput.value = proposedValue;
-    previewInput.addEventListener("input", () =>
-      syncPreviewFromInputs(true, { refreshMissing: false, fromListInputId: field.id })
-    );
-
-    li.appendChild(previewInput);
-    els.fieldList.appendChild(li);
-  }
-
+  syncPostScanView({
+    scanCardEl: els.scanCard,
+    introHeadEl: els.scanIntroHead,
+    flowStepsEl: els.flowSteps,
+    screenshotWrapEl: els.screenshotWrap,
+    fieldsCount: fields.length
+  });
   renderMissingDetails();
 }
 
@@ -1372,6 +1324,11 @@ async function handleScanPage() {
     scannedFields = Array.isArray(res?.fields) ? res.fields : [];
     skippedSensitiveCount = Number(res?.skippedSensitiveCount || 0);
     iframeCount = Number(res?.iframeCount || 0);
+    if (scannedFields.length > 0) {
+      screenshotQuestions = [];
+      screenshotSummary = "";
+      renderScreenshotResults();
+    }
     pendingMissingIds = scannedFields.map((f) => f.id);
     renderScannedFields(scannedFields);
     updateActionButtonStates();

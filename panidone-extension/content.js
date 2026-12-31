@@ -356,11 +356,24 @@
 
   function previewPlan(filled) {
     clearHighlights();
-    pendingPlan = Array.isArray(filled) ? filled : [];
+    const nextPlan = Array.isArray(filled) ? filled : [];
+    const nextIds = new Set(nextPlan.map((item) => item?.id).filter(Boolean));
+    for (const [id, prevValue] of Array.from(previousValues.entries())) {
+      if (!nextIds.has(id)) {
+        const el = fieldRegistry.get(id);
+        if (el) setNativeValue(el, prevValue);
+        previousValues.delete(id);
+      }
+    }
+    pendingPlan = nextPlan;
     let count = 0;
     for (const item of pendingPlan) {
       const el = fieldRegistry.get(item.id);
-      if (el) {
+      if (el && item.value != null) {
+        if (!previousValues.has(item.id)) {
+          previousValues.set(item.id, getElementValue(el));
+        }
+        setNativeValue(el, String(item.value));
         markVisualState(el, {
           outline: "2px solid #E09F1F",
           status: "preview",
@@ -383,7 +396,9 @@
         if (!previousValues.has(item.id)) {
           previousValues.set(item.id, getElementValue(el));
         }
-        const ok = setNativeValue(el, String(item.value));
+        const targetVal = String(item.value);
+        const ok =
+          getElementValue(el) === targetVal ? true : setNativeValue(el, targetVal);
         if (ok) {
           markVisualState(el, {
             outline: "2px solid #2A7B6F",
@@ -395,6 +410,16 @@
       }
     }
     return applied;
+  }
+
+  function revertAllToOriginalValues() {
+    for (const [id, prevValue] of previousValues.entries()) {
+      const el = fieldRegistry.get(id);
+      if (el) {
+        setNativeValue(el, prevValue);
+      }
+    }
+    previousValues.clear();
   }
 
   function undoLastApply() {
@@ -490,7 +515,7 @@
 
       if (msg.type === "PD_CLEAR_HIGHLIGHTS") {
         clearHighlights();
-        previousValues.clear();
+        revertAllToOriginalValues();
         pendingPlan = [];
         sendResponse({ ok: true });
         return true;
@@ -510,7 +535,8 @@
       previewPlan,
       applyPendingPlan,
       undoLastApply,
-      clearHighlights
+      clearHighlights,
+      revertAllToOriginalValues
     };
   }
 })();
