@@ -1,41 +1,37 @@
 # PaniDone
 
-> **Smart Form & Answer Helper** — Gemini BYOK (`gemini-3.5-flash-lite`) + Local Profile Storage (Manifest V3).
+Fill web forms faster with your own Gemini key—without auto-submitting or handing your secrets to the page.
 
-**PaniDone** helps students, job applicants, and everyday users fill repetitive applications and portals cleanly in seconds. Review every answer before anything is written—nothing is ever submitted automatically.
+## Why PaniDone Exists
 
----
+Students, job applicants, and everyday users waste hours retyping the same bio, college, and application details across portals. PaniDone keeps your reusable details locally in your browser, drafts remaining open questions with your Gemini key, and lets you review every box before anything touches the form.
 
-## Clear 3-Step Flow
+## How It Works
 
-1. **First-Run Setup (Skippable):** Click **Skip for now** anytime, or connect your **Gemini BYOK** key (**Connect Gemini AI**) and import your résumé/notes (**Upload Resume / Doc** or **+ Add Info**) under **My Profile & Setup**.
-2. **Scan This Form:** Click **Scan This Form** on any portal (`<input>`, `<textarea>`, `<select>`, `contenteditable`). Verified saved facts highlight immediately; click **Details to fill** to draft remaining empty boxes with Gemini (`Needs Review`) in **Amber (`#E09F1F`)**, or enter them under **Details to fill** and tick **Save to profile** to remember non-sensitive facts locally.
-3. **Approve & Fill or Undo:** Edit, **Copy**, or **Regenerate (`↻`)** any answer in the scrollable panel, then click **Approve & Fill** (**Sage `#2A7B6F`**), or **Undo** cleanly.
-4. **Automatic Blocked / Iframe Fallback:** When **Scan This Form** finds 0 fillable fields or hits a blocked frame, an inline card prompts **Capture This View** for single-screenshot extraction and copy-ready answers.
+1. **Scan This Form** — Detects fields and highlights a preview (`#E09F1F`).
+2. **Details to fill** — Surfaces missing fields inline; type once and optionally toggle **Save to profile** for reusable non-sensitive facts.
+3. **Approve & Fill** — Applies approved values (`#2A7B6F`) with zero auto-submit.
+4. **Undo / Clear** — **Undo** rolls back the last fill pass atomically (`PD_UNDO`); **Clear** resets the scan session while keeping your saved profile intact.
 
----
+## Install (2 Minutes)
 
-## Privacy & Security
-
-- **Local Key Isolation:** Your Gemini API key stays strictly inside `chrome.storage.local` via `background.js` (sent in `x-goog-api-key` headers, never exposed to `content.js`, webpages, or iframes).
-- **Calm Sensitive-Field Guard:** Never extracts or fills passwords, OTPs, CVVs, bank details, or government/Aadhaar IDs (*"For your security, I skipped bank details, passwords, and IDs—please enter those yourself."*).
-- **Privileged Action Guard:** `background.js` enforces `!sender?.tab` and same-extension checks on all Gemini and screenshot handlers.
-
----
-
-## Load Unpacked & Verify
-
-1. Open `chrome://extensions` in Chrome and enable **Developer mode**.
+1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and select `panidone-extension/`.
-3. Open **PaniDone → My Profile & Setup → Connect Gemini AI**, paste your Gemini key, and click **Test Connection**.
+3. Open **PaniDone** -> **My Profile & Setup** -> **Connect Gemini AI**, paste your Gemini API key, click **Save Config**, then **Test Connection**.
+
+## Privacy & Guardrails
+
+- **BYOK storage:** Your Gemini key (`gemini-3.5-flash-lite`) stays in `chrome.storage.local` via the background worker—never exposed to page scripts or DOM.
+- **Session state:** Scan drafts and UI state live in `chrome.storage.session`.
+- **Blocked fields:** Passwords, OTPs, CVVs, bank accounts, and government/Aadhaar IDs are strictly blocked from extraction and saving (`CALM_SENSITIVE_NOTICE`).
+
+## Verify
 
 ```bash
 node --check panidone-extension/*.js
 node --test tests/day1.test.mjs
 ```
 
----
+## Repo
 
-## License
-
-Copyright (c) 2026 Tejo Vardhan Kanth Chennupati. All Rights Reserved — proprietary software; see [LICENSE](LICENSE).
+`https://github.com/tejochennupati/panidone.git`
