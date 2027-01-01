@@ -2,6 +2,7 @@ import {
   CALM_SENSITIVE_NOTICE,
   PASSWORD_WARNING_NOTICE,
   NOT_IN_RESUME_MARKER,
+  isNotInProfileValue,
   detectTextLanguage,
   getSensitiveWarning,
   isPasswordText,
@@ -420,7 +421,7 @@ export function shouldAutoCaptureFallback({
 }
 
 /**
- * Validates and saves a single user-entered inline detail ("Not in resume" -> Fill -> Save)
+ * Validates and saves a single user-entered inline detail ("Not in Profile" -> Save)
  * into non-sensitive local profile memory, blocking passwords/OTPs/bank/govt IDs.
  */
 export function saveInlineDetailToMemory({ label = "", value = "", currentEntries = [], sourceLang = "" } = {}) {
@@ -543,7 +544,7 @@ export function buildScreenshotCopyAllText(questions = []) {
   return (Array.isArray(questions) ? questions : [])
     .filter((q) => {
       const draft = String(q?.draft ?? "").trim();
-      return q && (q.label || draft) && draft !== "" && !/^not in resume\b/i.test(draft);
+      return q && (q.label || draft) && draft !== "" && !isNotInProfileValue(draft);
     })
     .map((q) => `${String(q.label || "Question").trim()}: ${String(q.draft).trim()}`)
     .join("\n\n");
@@ -1149,7 +1150,7 @@ function renderScreenshotResults() {
     const tools = document.createElement("div");
     tools.className = "field-tools";
 
-    const isNotInResume = /^not in resume\b/i.test(String(item.draft || "").trim());
+    const isNotInProfile = isNotInProfileValue(item.draft);
 
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
@@ -1168,14 +1169,14 @@ function renderScreenshotResults() {
     regenBtn.textContent = "↻";
     regenBtn.title = "Regenerate answer with Gemini";
 
-    if (isNotInResume) {
+    if (isNotInProfile) {
       tools.append(fillCardBtn, regenBtn);
     } else {
       tools.append(copyBtn, regenBtn);
     }
     top.append(lbl, tools);
 
-    if (isNotInResume) {
+    if (isNotInProfile) {
       const notFoundRow = document.createElement("div");
       notFoundRow.className = "not-in-resume-row";
       const badge = document.createElement("span");

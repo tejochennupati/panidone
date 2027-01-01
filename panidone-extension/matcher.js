@@ -17,7 +17,11 @@ export const CALM_SENSITIVE_NOTICE =
 export const PASSWORD_WARNING_NOTICE =
   "Be careful with your passwords—don't save them here. Enter passwords yourself.";
 
-export const NOT_IN_RESUME_MARKER = "Not in resume";
+export const NOT_IN_RESUME_MARKER = "Not in Profile";
+
+export function isNotInProfileValue(value) {
+  return /^not in (?:profile|resum[e])\b/i.test(String(value || "").trim());
+}
 
 const SUPPORTED_LANG_MAP = new Map([
   ["en", "en"],
@@ -291,6 +295,9 @@ export function parseVaultFacts(vaultInput) {
     } else if (/^(city|location|hometown)$/.test(cleanKey)) {
       facts.location = cleanVal;
       fieldLangs.location = lang;
+    } else if (/^(state|province|region)$/.test(cleanKey)) {
+      facts.state = cleanVal;
+      fieldLangs.state = lang;
     } else if (/^(address|street(\s*address)?)$/.test(cleanKey)) {
       facts.address = cleanVal;
       fieldLangs.address = lang;
@@ -403,6 +410,11 @@ export function buildResumeMemory(vaultInput) {
   if (facts.email) verifiedBackground.email = facts.email;
   if (facts.phone) verifiedBackground.phone = facts.phone;
   if (facts.location) verifiedBackground.location = facts.location;
+  if (facts.state) verifiedBackground.state = facts.state;
+  if (facts.address) verifiedBackground.address = facts.address;
+  if (facts.zip) verifiedBackground.zip = facts.zip;
+  if (facts.country) verifiedBackground.country = facts.country;
+  if (facts.company) verifiedBackground.company = facts.company;
   if (facts.headline) verifiedBackground.headline = facts.headline;
   if (facts.role) verifiedBackground.currentOrPastRole = facts.role;
   if (facts.education) verifiedBackground.education = facts.education;
@@ -495,7 +507,7 @@ export function validateGroundedFieldValue({
   if (!rawVal) {
     return { grounded: false, value: "", reason: NOT_IN_RESUME_MARKER };
   }
-  if (/^not in resume\b/i.test(rawVal)) {
+  if (isNotInProfileValue(rawVal)) {
     return { grounded: false, value: NOT_IN_RESUME_MARKER, reason: NOT_IN_RESUME_MARKER };
   }
 
@@ -620,9 +632,43 @@ export function validateGroundedFieldValue({
     if (dateTokens.length > 0 && dateTokens.some((d) => !corpus.includes(d))) {
       return { grounded: false, value: NOT_IN_RESUME_MARKER, reason: NOT_IN_RESUME_MARKER };
     }
-  } else if (canonicalLabelKey === "location" || canonicalLabelKey === "address" || /\b(city|location|hometown|address|street|zip|postal|pin\s*code|country)\b/i.test(labelText)) {
+  } else if (
+    canonicalLabelKey === "location" ||
+    canonicalLabelKey === "address" ||
+    /\b(city|location|hometown|address|street|state|province|region|zip|postal|pin\s*code|country)\b/i.test(labelText)
+  ) {
     const locTokens = normalizeWords(rawVal);
-    if (locTokens.length > 0 && !locTokens.some((t) => tokenMatchesText(corpus, t))) {
+    if (locTokens.length > 0 && !locTokens.every((t) => tokenMatchesText(corpus, t))) {
+      return { grounded: false, value: NOT_IN_RESUME_MARKER, reason: NOT_IN_RESUME_MARKER };
+    }
+  } else if (/\b(?:father(?:'s|s)?|mother(?:'s|s)?|spouse(?:'s|s)?|guardian(?:'s|s)?|emergency\s*contact)\s*name\b/i.test(labelText)) {
+    const relTokens = normalizeWords(rawVal);
+    if (!relTokens.length || !relTokens.every((t) => tokenMatchesText(corpus, t))) {
+      return { grounded: false, value: NOT_IN_RESUME_MARKER, reason: NOT_IN_RESUME_MARKER };
+    }
+  } else if (
+    (canonicalLabelKey === "name" || isPersonalNameHint(labelText)) &&
+    !/\b(?:what\s+is|explain|define|name\s+(?:an|some|two|three|the)\s+examples?)\b/i.test(labelText)
+  ) {
+    const nameSource = [bg.name].filter(Boolean).join(" ");
+    if (!checkFactualCategory(nameSource, rawVal)) {
+      return { grounded: false, value: NOT_IN_RESUME_MARKER, reason: NOT_IN_RESUME_MARKER };
+    }
+  } else if (
+    /\b(linkedin|github|portfolio|website|personal\s*site|blog)\b/i.test(labelText) &&
+    !/\b(?:what\s+is|explain|define)\b/i.test(labelText)
+  ) {
+    const linkSource = `${[bg.links, bg.bio].filter(Boolean).join(" ")} ${String(userInstruction || "")}`.toLowerCase();
+    if (!linkSource.trim() || !linkSource.includes(rawVal.toLowerCase())) {
+      return { grounded: false, value: NOT_IN_RESUME_MARKER, reason: NOT_IN_RESUME_MARKER };
+    }
+  } else if (
+    /\b(?:salary|ctc|compensation|expected\s*(?:pay|salary|ctc|compensation)|current\s*(?:pay|salary|ctc|compensation)|notice\s*period|willing\s*to\s*relocate|relocat(?:e|ion)|gender|pronouns|veteran|disability|race|ethnicity|marital\s*status|your\s+age|candidate\s+age|^age$)\b/i.test(
+      labelText
+    )
+  ) {
+    const candTokens = normalizeWords(rawVal);
+    if (!corpus.trim() || (candTokens.length > 0 && !candTokens.every((t) => tokenMatchesText(corpus, t))) || (candTokens.length === 0 && !corpus.includes(rawVal.toLowerCase()))) {
       return { grounded: false, value: NOT_IN_RESUME_MARKER, reason: NOT_IN_RESUME_MARKER };
     }
   } else if (canonicalLabelKey === "projects" || /\b(projects?\s+(?:have\s+you\s+done|built|summary|list)|your\s+projects?|past\s+projects?)\b/i.test(labelText)) {

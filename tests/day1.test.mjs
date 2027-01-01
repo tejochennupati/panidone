@@ -1835,3 +1835,87 @@ test("language-preserving memory keeps user script at rest and matches multiling
   assert.match(multiGeminiPlan.plan.filled.find((f) => f.id === "pd_llm")?.value || "", /[\u0C00-\u0C7F]/);
   assert.equal(multiGeminiPlan.plan.filled.find((f) => f.id === "pd_llm")?.detectedLang, "te");
 });
+
+test("Not in Profile relabeling and strict no-guessing guard for missing personal/select fields", async () => {
+  assert.equal(NOT_IN_RESUME_MARKER, "Not in Profile");
+
+  const legacyMarkerRe = new RegExp("\\bnot in " + "resum" + "e\\b", "i");
+  for (const dir of [extDir, __dirname]) {
+    for (const file of fs.readdirSync(dir)) {
+      if (!/\.(js|mjs|html|css)$/i.test(file)) continue;
+      const content = fs.readFileSync(path.join(dir, file), "utf8");
+      assert.equal(
+        legacyMarkerRe.test(content),
+        false,
+        `Expected legacy marker to be replaced with Not in Profile in ${file}`
+      );
+    }
+  }
+
+  const minimalVault = [
+    { label: "Name", value: "Teja", enabled: true },
+    { label: "City", value: "Hyderabad", enabled: true }
+  ];
+
+  const strictPlan = await planFillWithGemini(
+    {
+      fields: [
+        { id: "pd_state", tag: "select", type: "select-one", label: "State", options: [{ value: "CA", text: "CA" }, { value: "TX", text: "TX" }] },
+        { id: "pd_zip", tag: "input", type: "text", label: "Zip Code" },
+        { id: "pd_linkedin", tag: "input", type: "url", label: "LinkedIn Profile" },
+        { id: "pd_salary", tag: "input", type: "text", label: "Expected CTC" },
+        { id: "pd_notice", tag: "input", type: "text", label: "Notice Period" },
+        { id: "pd_father", tag: "input", type: "text", label: "Father's Name" },
+        { id: "pd_auth", tag: "input", type: "text", label: "Work Authorization" },
+        { id: "pd_api", tag: "textarea", type: "textarea", label: "What is REST API?" }
+      ],
+      vaultEntries: minimalVault,
+      apiKey: "AIzaDummyStrictKey12345678"
+    },
+    async () => ({
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      filled: [
+                        { id: "pd_state", value: "CA", confidence: 0.9, needs_review: true },
+                        { id: "pd_zip", value: "500081", confidence: 0.85, needs_review: true },
+                        { id: "pd_linkedin", value: "https://linkedin.com/in/teja", confidence: 0.8, needs_review: true },
+                        { id: "pd_salary", value: "Negotiable", confidence: 0.85, needs_review: true },
+                        { id: "pd_notice", value: "30 days", confidence: 0.85, needs_review: true },
+                        { id: "pd_father", value: "Teja", confidence: 0.8, needs_review: true },
+                        { id: "pd_auth", value: "Eligible to work without sponsorship", confidence: 0.9, needs_review: true },
+                        { id: "pd_api", value: "REST API uses standard HTTP methods to exchange data cleanly.", confidence: 0.92, needs_review: true }
+                      ],
+                      missing: [],
+                      summary: "Drafted."
+                    })
+                  }
+                ]
+              }
+            }
+          ]
+        });
+      }
+    })
+  );
+
+  for (const blockedId of ["pd_state", "pd_zip", "pd_linkedin", "pd_salary", "pd_notice", "pd_father", "pd_auth"]) {
+    assert.equal(
+      strictPlan.plan.filled.some((f) => f.id === blockedId),
+      false,
+      `Must not guess missing personal field ${blockedId}`
+    );
+    assert.equal(
+      strictPlan.plan.missing.find((m) => m.id === blockedId)?.reason,
+      "Not in Profile"
+    );
+  }
+  assert.match(strictPlan.plan.filled.find((f) => f.id === "pd_api")?.value || "", /HTTP/i);
+});
