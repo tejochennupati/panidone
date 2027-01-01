@@ -201,21 +201,21 @@ export function buildGeminiMappingRequestBody({
 } = {}) {
   const safeFields = Array.isArray(fields)
     ? fields.map((f) => ({
-        id: String(f.id ?? ""),
-        tag: String(f.tag ?? "input"),
-        type: String(f.type ?? "text"),
-        label: String(f.label ?? ""),
-        placeholder: String(f.placeholder ?? ""),
-        ...(f.autocomplete ? { autocomplete: String(f.autocomplete) } : {}),
-        ...(typeof f.required === "boolean" ? { required: f.required } : {}),
-        ...(Array.isArray(f.options) && f.options.length > 0 ? { options: f.options } : {})
-      }))
+      id: String(f.id ?? ""),
+      tag: String(f.tag ?? "input"),
+      type: String(f.type ?? "text"),
+      label: String(f.label ?? ""),
+      placeholder: String(f.placeholder ?? ""),
+      ...(f.autocomplete ? { autocomplete: String(f.autocomplete) } : {}),
+      ...(typeof f.required === "boolean" ? { required: f.required } : {}),
+      ...(Array.isArray(f.options) && f.options.length > 0 ? { options: f.options } : {})
+    }))
     : [];
 
   const safeDraft = Array.isArray(existingFills)
     ? existingFills
-        .filter((item) => item && item.id && item.value != null && String(item.value).trim())
-        .map((item) => ({ id: String(item.id), value: String(item.value).trim() }))
+      .filter((item) => item && item.id && item.value != null && String(item.value).trim())
+      .map((item) => ({ id: String(item.id), value: String(item.value).trim() }))
     : [];
 
   const resolvedPrefs = parseAnswerPreferences({

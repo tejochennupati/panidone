@@ -415,8 +415,8 @@ export function shouldAutoCaptureFallback({
   if (isInternalPage) return false;
   return Boolean(
     scanFailed ||
-      Number(scannedCount) === 0 ||
-      (Number(iframeCount) > 0 && Number(scannedCount) === 0)
+    Number(scannedCount) === 0 ||
+    (Number(iframeCount) > 0 && Number(scannedCount) === 0)
   );
 }
 
@@ -1013,9 +1013,9 @@ function renderMissingDetails() {
       const targetTabId = activeTabInfo.tabId || (await getActiveTab().catch(() => null))?.id;
       if (targetTabId) {
         activeTabInfo.tabId = targetTabId;
-        await sendMessageToTab(targetTabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => {});
+        await sendMessageToTab(targetTabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => { });
         if (activeAppliedCount > 0) {
-          await sendMessageToTab(targetTabId, { type: "PD_APPLY", filled: previewItems }).catch(() => {});
+          await sendMessageToTab(targetTabId, { type: "PD_APPLY", filled: previewItems }).catch(() => { });
         }
       }
       await persistCurrentSessionState();
@@ -1026,13 +1026,13 @@ function renderMissingDetails() {
     };
 
     missingSaveBtn.addEventListener("click", () => {
-      commitRowSave().catch(() => {});
+      commitRowSave().catch(() => { });
     });
 
     inputEl.addEventListener("keydown", (evt) => {
       if (evt.key === "Enter" && !isMultiLine) {
         evt.preventDefault();
-        commitRowSave().catch(() => {});
+        commitRowSave().catch(() => { });
       }
     });
 
@@ -1045,7 +1045,7 @@ function renderMissingDetails() {
       }
       upsertPreviewItem({ id: field.id, value: nextVal, trust: "draft", source: "manual" });
       if (activeTabInfo.tabId) {
-        sendMessageToTab(activeTabInfo.tabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => {});
+        sendMessageToTab(activeTabInfo.tabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => { });
       }
     });
 
@@ -1071,7 +1071,7 @@ function upsertPreviewItem({ id, value, trust = "draft", source = "manual" } = {
     previewItems.push({ id, value: trimmed, trust, source });
   }
   updateActionButtonStates();
-  persistCurrentSessionState().catch(() => {});
+  persistCurrentSessionState().catch(() => { });
 }
 
 function syncPreviewFromInputs(shouldPersist = true, { refreshMissing = true } = {}) {
@@ -1095,7 +1095,7 @@ function syncPreviewFromInputs(shouldPersist = true, { refreshMissing = true } =
     renderMissingDetails();
   }
   if (shouldPersist) {
-    persistCurrentSessionState().catch(() => {});
+    persistCurrentSessionState().catch(() => { });
   }
 }
 
@@ -1241,11 +1241,11 @@ function renderScreenshotResults() {
         inlineRow.classList.add("hidden");
         notFoundRow.classList.remove("hidden");
       });
-      saveInlineBtn.addEventListener("click", () => commitInlineSave().catch(() => {}));
+      saveInlineBtn.addEventListener("click", () => commitInlineSave().catch(() => { }));
       inlineInput.addEventListener("keydown", (evt) => {
         if (evt.key === "Enter") {
           evt.preventDefault();
-          commitInlineSave().catch(() => {});
+          commitInlineSave().catch(() => { });
         }
       });
 
@@ -1261,7 +1261,7 @@ function renderScreenshotResults() {
     ta.value = String(item.draft || "");
     ta.addEventListener("input", () => {
       item.draft = ta.value;
-      persistCurrentSessionState().catch(() => {});
+      persistCurrentSessionState().catch(() => { });
     });
 
     copyBtn.addEventListener("click", async () => {
@@ -1668,7 +1668,7 @@ function handleOnboardingCommitCustomField() {
 }
 
 async function handleSaveOnboarding() {
-    const validItems = stagedOnboardingEntries
+  const validItems = stagedOnboardingEntries
     .map((item) => {
       const label = String(item.label || "").trim();
       const value = String(item.value || "").trim();
@@ -2161,7 +2161,7 @@ if (typeof document !== "undefined") {
   els.tabFill.addEventListener("click", () => switchTab("fill"));
   els.tabSettings.addEventListener("click", () => switchTab("settings"));
   els.ignoreOnboardingBtn.addEventListener("click", handleIgnoreOnboarding);
-  els.obSaveTestBtn?.addEventListener("click", () => handleOnboardingSaveAndTest().catch(() => {}));
+  els.obSaveTestBtn?.addEventListener("click", () => handleOnboardingSaveAndTest().catch(() => { }));
   els.obUploadDocBtn?.addEventListener("click", () => {
     docUploadTarget = "onboarding";
     els.docFileInput?.click();
@@ -2202,7 +2202,7 @@ if (typeof document !== "undefined") {
   });
   els.settingsExtractPasteBtn?.addEventListener("click", () => {
     docUploadTarget = "settings";
-    handleDocumentExtract({ textContent: els.settingsPasteText.value }).catch(() => {});
+    handleDocumentExtract({ textContent: els.settingsPasteText.value }).catch(() => { });
   });
   els.saveSettingsImportBtn?.addEventListener("click", async () => {
     const valid = stagedSettingsEntries
@@ -2243,7 +2243,7 @@ if (typeof document !== "undefined") {
     els.obPasteText.focus();
   });
   els.obExtractPasteBtn?.addEventListener("click", () => {
-    handleDocumentExtract({ textContent: els.obPasteText.value }).catch(() => {});
+    handleDocumentExtract({ textContent: els.obPasteText.value }).catch(() => { });
   });
   els.obAddFieldBtn?.addEventListener("click", () => {
     els.obAddFieldForm.classList.toggle("hidden");
@@ -2253,7 +2253,7 @@ if (typeof document !== "undefined") {
   els.obCancelFieldBtn?.addEventListener("click", () => {
     els.obAddFieldForm.classList.add("hidden");
   });
-  els.saveOnboardingBtn.addEventListener("click", () => handleSaveOnboarding().catch(() => {}));
+  els.saveOnboardingBtn.addEventListener("click", () => handleSaveOnboarding().catch(() => { }));
 
   els.reopenOnboardingBtn.addEventListener("click", () => {
     manualOnboardingOpen = true;
@@ -2271,10 +2271,10 @@ if (typeof document !== "undefined") {
   els.addVaultForm.addEventListener("submit", handleAddVaultSubmit);
   els.wipeDataBtn.addEventListener("click", handleWipeData);
 
-  els.scanPageBtn.addEventListener("click", () => handleScanPage().catch(() => {}));
+  els.scanPageBtn.addEventListener("click", () => handleScanPage().catch(() => { }));
   els.gapInput?.addEventListener("input", () => {
     updatePresetChips();
-    persistCurrentSessionState().catch(() => {});
+    persistCurrentSessionState().catch(() => { });
   });
   for (const btn of document.querySelectorAll("[data-preset]")) {
     btn.addEventListener("click", async () => {
@@ -2284,7 +2284,7 @@ if (typeof document !== "undefined") {
     });
   }
   els.previewBtn.addEventListener("click", () =>
-    handleDraftMissingOrRegenerate({ forceGemini: true }).catch(() => {})
+    handleDraftMissingOrRegenerate({ forceGemini: true }).catch(() => { })
   );
   els.toneSelect?.addEventListener("change", async () => {
     draftTone = els.toneSelect.value;
@@ -2305,7 +2305,7 @@ if (typeof document !== "undefined") {
     renderScreenshotResults();
     await persistCurrentSessionState();
   });
-  els.approveFillBtn.addEventListener("click", () => handleApproveAndFill().catch(() => {}));
+  els.approveFillBtn.addEventListener("click", () => handleApproveAndFill().catch(() => { }));
   els.undoFillBtn.addEventListener("click", handleUndo);
   els.clearHighlightsBtn.addEventListener("click", handleClearHighlights);
 
