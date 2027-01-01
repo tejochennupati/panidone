@@ -19,6 +19,8 @@ import {
 const STORAGE_KEYS = {
   VAULT_ENTRIES: "vaultEntries",
   ONBOARDING_DISMISSED: "onboardingDismissed",
+  ONBOARDING_SEEN: "pd_onboarding_seen",
+  ONBOARDING_COMPLETED: "onboardingCompleted",
   API_KEY: "geminiApiKey",
   MODEL: "geminiModel",
   TONE: "draftTone"
@@ -27,6 +29,100 @@ const STORAGE_KEYS = {
 export const SESSION_STORAGE_KEY = "pdPopupSessionState";
 
 const memorySessionFallback = new Map();
+const memoryOnboardingFallback = new Map();
+
+export function getLocalOnboardingStorageArea(chromeObj = typeof chrome !== "undefined" ? chrome : undefined) {
+  if (chromeObj?.storage?.local) {
+    return chromeObj.storage.local;
+  }
+  return {
+    async get(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      const out = {};
+      for (const k of list) {
+        if (memoryOnboardingFallback.has(k)) out[k] = memoryOnboardingFallback.get(k);
+      }
+      return out;
+    },
+    async set(obj) {
+      for (const [k, v] of Object.entries(obj || {})) {
+        memoryOnboardingFallback.set(k, v);
+      }
+    }
+  };
+}
+
+/**
+ * Determines whether the "Welcome to PaniDone" onboarding card should be displayed.
+ * Auto-shows ONLY on the very first extension open after install (or when manually opened via Setup Guide).
+ */
+export function shouldShowFirstTimeOnboarding({
+  seen = false,
+  completed = false,
+  dismissed = false,
+  manualOpen = false,
+  vaultCount = 0,
+  hasKey = false
+} = {}) {
+  if (manualOpen) return true;
+  if (seen || completed || dismissed) return false;
+  if (Number(vaultCount) > 0 || Boolean(hasKey)) return false;
+  return true;
+}
+
+export async function markOnboardingSeen(storageArea = getLocalOnboardingStorageArea()) {
+  if (!storageArea || typeof storageArea.set !== "function") return;
+  try {
+    await storageArea.set({ [STORAGE_KEYS.ONBOARDING_SEEN]: true });
+  } catch (_err) {
+    // Safe fallback if storage is unavailable
+  }
+}
+
+export async function markOnboardingCompleted(storageArea = getLocalOnboardingStorageArea()) {
+  if (!storageArea || typeof storageArea.set !== "function") return;
+  try {
+    await storageArea.set({
+      [STORAGE_KEYS.ONBOARDING_SEEN]: true,
+      [STORAGE_KEYS.ONBOARDING_COMPLETED]: true,
+      [STORAGE_KEYS.ONBOARDING_DISMISSED]: true
+    });
+  } catch (_err) {
+    // Safe fallback if storage is unavailable
+  }
+}
+
+export async function openFirstTimeOnboardingOnHydrate(
+  storedData = {},
+  storageArea = getLocalOnboardingStorageArea()
+) {
+  const vaultCount = Array.isArray(storedData?.[STORAGE_KEYS.VAULT_ENTRIES])
+    ? storedData[STORAGE_KEYS.VAULT_ENTRIES].length
+    : 0;
+  const hasKey = Boolean(String(storedData?.[STORAGE_KEYS.API_KEY] || "").trim());
+  const seen = Boolean(storedData?.[STORAGE_KEYS.ONBOARDING_SEEN]);
+  const completed = Boolean(storedData?.[STORAGE_KEYS.ONBOARDING_COMPLETED]);
+  const dismissed = Boolean(storedData?.[STORAGE_KEYS.ONBOARDING_DISMISSED]);
+
+  const showOnboarding = shouldShowFirstTimeOnboarding({
+    seen,
+    completed,
+    dismissed,
+    manualOpen: false,
+    vaultCount,
+    hasKey
+  });
+
+  if (showOnboarding) {
+    await markOnboardingSeen(storageArea);
+  }
+
+  return {
+    showOnboarding,
+    onboardingSeen: true,
+    onboardingCompleted: completed || dismissed
+  };
+}
 
 /**
  * Returns `chrome.storage.session` when available, falling back to `chrome.storage.local`
@@ -66,7 +162,6 @@ export async function savePopupSessionState(state, storageArea = getSessionStora
     previewItems: Array.isArray(state?.previewItems) ? state.previewItems : [],
     missingFields: Array.isArray(state?.missingFields) ? state.missingFields : [],
     pendingMissingIds: Array.isArray(state?.pendingMissingIds) ? state.pendingMissingIds : [],
-    saveToProfileIds: Array.isArray(state?.saveToProfileIds) ? state.saveToProfileIds : [],
     screenshotQuestions: Array.isArray(state?.screenshotQuestions) ? state.screenshotQuestions : [],
     screenshotSummary: String(state?.screenshotSummary || ""),
     skippedSensitiveCount: Number(state?.skippedSensitiveCount || 0),
@@ -115,7 +210,6 @@ export async function clearScanSessionOnly(storageArea = getSessionStorageArea()
     previewItems: [],
     missingDetails: [],
     pendingMissingIds: [],
-    saveToProfileIds: [],
     screenshotQuestions: [],
     screenshotSummary: "",
     skippedSensitiveCount: 0,
@@ -223,8 +317,8 @@ export function syncPostScanView({
   scanCardEl?.classList?.toggle("is-iframe-fallback", isIframeFallback);
   introHeadEl?.classList?.toggle("hidden", isPostScan);
   flowStepsEl?.classList?.toggle("hidden", isPostScan);
-  draftActionRowEl?.classList?.toggle("hidden", isIframeFallback);
-  detailsHelperNoteEl?.classList?.toggle("hidden", isIframeFallback);
+  draftActionRowEl?.classList?.toggle("hidden", isPostScan);
+  detailsHelperNoteEl?.classList?.toggle("hidden", isPostScan);
   approveRowEl?.classList?.toggle("hidden", isIframeFallback);
   if (isIframeFallback) {
     missingWrapEl?.classList?.add("hidden");
@@ -386,6 +480,54 @@ export function saveInlineDetailToMemory({ label = "", value = "", currentEntrie
   };
 }
 
+export const NOT_IN_PROFILE_LABEL = "Not in Profile";
+
+/**
+ * Saves a single missing-field value from "Details to fill" directly to local Vault memory
+ * and stages it for page preview/fill, blocking sensitive inputs.
+ */
+export function commitDirectMissingRowSave({
+  fieldId = "",
+  label = "",
+  inputValue = "",
+  currentEntries = [],
+  previewItems: currentPreview = [],
+  pendingMissingIds: currentPending = []
+} = {}) {
+  const saveResult = saveInlineDetailToMemory({
+    label: label || fieldId,
+    value: inputValue,
+    currentEntries
+  });
+  if (!saveResult.ok) {
+    return {
+      ...saveResult,
+      previewItems: currentPreview,
+      pendingMissingIds: currentPending
+    };
+  }
+  const nextPending = (Array.isArray(currentPending) ? currentPending : []).filter(
+    (id) => id !== fieldId
+  );
+  const nextPreview = Array.isArray(currentPreview) ? currentPreview.map((p) => ({ ...p })) : [];
+  const idx = nextPreview.findIndex((item) => item && item.id === fieldId);
+  const filledItem = {
+    id: fieldId,
+    value: saveResult.entry.value,
+    trust: "verified",
+    source: "vault"
+  };
+  if (idx >= 0) nextPreview[idx] = filledItem;
+  else nextPreview.push(filledItem);
+
+  return {
+    ...saveResult,
+    filledItem,
+    previewItems: nextPreview,
+    pendingMissingIds: nextPending
+  };
+}
+
 /**
  * Formats extracted iframe/screenshot answers for one-click Copy All.
  */
@@ -415,14 +557,16 @@ export function buildCopyFallbackText({ scannedFields = [], previewItems = [] } 
 let vaultEntries = [];
 let stagedOnboardingEntries = [];
 let stagedSettingsEntries = [];
+let onboardingSeen = false;
+let onboardingCompleted = false;
 let onboardingDismissed = false;
+let manualOnboardingOpen = false;
 let draftTone = "concise";
 let hasSavedKey = false;
 let scannedFields = [];
 let previewItems = [];
 let missingDetails = [];
 let pendingMissingIds = [];
-let saveToProfileIds = new Set();
 let screenshotQuestions = [];
 let screenshotSummary = "";
 let skippedSensitiveCount = 0;
@@ -481,7 +625,6 @@ function initElements() {
     planSourcePill: document.getElementById("planSourcePill"),
     scanStatus: document.getElementById("scanStatus"),
     missingWrap: document.getElementById("missingWrap"),
-    saveCheckedProfileBtn: document.getElementById("saveCheckedProfileBtn"),
     missingPills: document.getElementById("missingPills"),
     screenshotWrap: document.getElementById("screenshotWrap"),
     copyAllScreenshotBtn: document.getElementById("copyAllScreenshotBtn"),
@@ -536,8 +679,17 @@ function switchTab(target) {
   els.settingsView.classList.toggle("hidden", showFill);
 }
 
-function updateOnboardingVisibility() {
-  const shouldShow = !onboardingDismissed && vaultEntries.length === 0 && !hasSavedKey;
+function updateOnboardingVisibility(forceShowThisOpen = false) {
+  const shouldShow =
+    Boolean(forceShowThisOpen) ||
+    shouldShowFirstTimeOnboarding({
+      seen: onboardingSeen,
+      completed: onboardingCompleted,
+      dismissed: onboardingDismissed,
+      manualOpen: manualOnboardingOpen,
+      vaultCount: vaultEntries.length,
+      hasKey: hasSavedKey
+    });
   els.onboardingCard.classList.toggle("hidden", !shouldShow);
 }
 
@@ -633,7 +785,6 @@ async function persistCurrentSessionState() {
     previewItems,
     missingFields: missingDetails,
     pendingMissingIds,
-    saveToProfileIds: Array.from(saveToProfileIds),
     screenshotQuestions,
     screenshotSummary,
     skippedSensitiveCount,
@@ -760,21 +911,10 @@ export function computePendingMissingIds(fields = [], filledItems = [], explicit
     .map((f) => f.id);
 }
 
-function updateSaveCheckedButton() {
-  if (!els.saveCheckedProfileBtn) return;
-  const count = Array.from(saveToProfileIds).filter((id) => {
-    const item = previewItems.find((p) => p.id === id);
-    return item && String(item.value || "").trim() !== "";
-  }).length;
-  els.saveCheckedProfileBtn.classList.toggle("hidden", count === 0);
-  els.saveCheckedProfileBtn.textContent = count > 0 ? `Save to profile (${count})` : "Save to profile";
-}
-
 function renderMissingDetails() {
   els.missingPills.textContent = "";
   if (scannedFields.length === 0) {
     els.missingWrap.classList.add("hidden");
-    updateSaveCheckedButton();
     return;
   }
 
@@ -782,7 +922,6 @@ function renderMissingDetails() {
   const missing = scannedFields.filter((f) => missingSet.has(f.id));
   if (missing.length === 0) {
     els.missingWrap.classList.add("hidden");
-    updateSaveCheckedButton();
     return;
   }
 
@@ -803,38 +942,21 @@ function renderMissingDetails() {
     const reason = reasonById.get(field.id);
     if (reason) labelSpan.title = reason;
 
-    const saveToggle = document.createElement("label");
-    saveToggle.className = "save-profile-toggle";
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.dataset.saveProfileId = field.id;
-    checkbox.checked = saveToProfileIds.has(field.id);
-
-    const toggleText = document.createElement("span");
-    toggleText.textContent = "Save to profile";
-    saveToggle.append(checkbox, toggleText);
-
     const rowActions = document.createElement("div");
     rowActions.className = "field-tools";
 
-    const missingFillBtn = document.createElement("button");
-    missingFillBtn.type = "button";
-    missingFillBtn.className = "btn btn-secondary btn-xs";
-    missingFillBtn.textContent = "Fill";
-    missingFillBtn.title = "Fill and save this detail to local memory";
+    const markerTag = document.createElement("span");
+    markerTag.className = "pill pill-muted";
+    markerTag.textContent = NOT_IN_PROFILE_LABEL;
 
     const missingSaveBtn = document.createElement("button");
     missingSaveBtn.type = "button";
-    missingSaveBtn.className = "btn btn-primary btn-xs hidden";
+    missingSaveBtn.className = "btn btn-primary btn-xs";
     missingSaveBtn.textContent = "Save";
+    missingSaveBtn.dataset.directSaveFieldId = field.id;
+    missingSaveBtn.title = "Save to your Profile and fill on the form";
 
-    if (reason && /^not in resume\b/i.test(reason)) {
-      const markerTag = document.createElement("span");
-      markerTag.className = "pill pill-muted";
-      markerTag.textContent = NOT_IN_RESUME_MARKER;
-      rowActions.append(markerTag);
-    }
-    rowActions.append(missingFillBtn, missingSaveBtn, saveToggle);
+    rowActions.append(markerTag, missingSaveBtn);
 
     top.append(labelSpan, rowActions);
     row.appendChild(top);
@@ -851,17 +973,18 @@ function renderMissingDetails() {
     inputEl.placeholder = `Enter ${field.label || "detail"}...`;
     inputEl.value = valueById.get(field.id) || "";
 
-    missingFillBtn.addEventListener("click", () => {
-      missingSaveBtn.classList.remove("hidden");
-      missingFillBtn.classList.add("hidden");
-      inputEl.focus();
-    });
-
-    missingSaveBtn.addEventListener("click", async () => {
-      const saveResult = saveInlineDetailToMemory({
+    const commitRowSave = async () => {
+      if (!String(inputEl.value || "").trim()) {
+        inputEl.focus();
+        return;
+      }
+      const saveResult = commitDirectMissingRowSave({
+        fieldId: field.id,
         label: field.label || field.id,
-        value: inputEl.value,
-        currentEntries: vaultEntries
+        inputValue: inputEl.value,
+        currentEntries: vaultEntries,
+        previewItems,
+        pendingMissingIds
       });
       if (!saveResult.ok) {
         if (saveResult.blocked) {
@@ -872,53 +995,46 @@ function renderMissingDetails() {
         return;
       }
       vaultEntries = saveResult.entries;
+      pendingMissingIds = saveResult.pendingMissingIds;
+      previewItems = saveResult.previewItems;
       await persistVaultEntries();
       renderVaultList();
-      saveToProfileIds.delete(field.id);
-      pendingMissingIds = pendingMissingIds.filter((id) => id !== field.id);
-      upsertPreviewItem({
-        id: field.id,
-        value: saveResult.entry.value,
-        trust: "verified",
-        source: "vault"
-      });
       renderMissingDetails();
-      if (activeTabInfo.tabId) {
-        sendMessageToTab(activeTabInfo.tabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => {});
+      updateActionButtonStates();
+      const targetTabId = activeTabInfo.tabId || (await getActiveTab().catch(() => null))?.id;
+      if (targetTabId) {
+        activeTabInfo.tabId = targetTabId;
+        await sendMessageToTab(targetTabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => {});
+        if (activeAppliedCount > 0) {
+          await sendMessageToTab(targetTabId, { type: "PD_APPLY", filled: previewItems }).catch(() => {});
+        }
       }
+      await persistCurrentSessionState();
       setScanStatus(
-        `Saved "${saveResult.entry.label}" to your profile & previewed in Amber.`,
+        `Saved "${saveResult.entry.label}" to your Profile & filled on form.`,
         "ok"
       );
+    };
+
+    missingSaveBtn.addEventListener("click", () => {
+      commitRowSave().catch(() => {});
     });
 
-    checkbox.addEventListener("change", () => {
-      if (checkbox.checked && isSensitiveText(`${field.label || ""} ${inputEl.value}`)) {
-        checkbox.checked = false;
-        saveToProfileIds.delete(field.id);
-        skippedSensitiveCount = Math.max(1, skippedSensitiveCount);
-        updateBanners();
-        setScanStatus(getSensitiveWarning(`${field.label || ""} ${inputEl.value}`), "warn");
-        updateSaveCheckedButton();
-        return;
+    inputEl.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter" && !isMultiLine) {
+        evt.preventDefault();
+        commitRowSave().catch(() => {});
       }
-      if (checkbox.checked) saveToProfileIds.add(field.id);
-      else saveToProfileIds.delete(field.id);
-      updateSaveCheckedButton();
-      persistCurrentSessionState().catch(() => {});
     });
 
     inputEl.addEventListener("input", () => {
       const nextVal = inputEl.value;
-      if (checkbox.checked && isSensitiveText(`${field.label || ""} ${nextVal}`)) {
-        checkbox.checked = false;
-        saveToProfileIds.delete(field.id);
+      if (isSensitiveText(`${field.label || ""} ${nextVal}`)) {
         skippedSensitiveCount = Math.max(1, skippedSensitiveCount);
         updateBanners();
         setScanStatus(getSensitiveWarning(`${field.label || ""} ${nextVal}`), "warn");
       }
       upsertPreviewItem({ id: field.id, value: nextVal, trust: "draft", source: "manual" });
-      updateSaveCheckedButton();
       if (activeTabInfo.tabId) {
         sendMessageToTab(activeTabInfo.tabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => {});
       }
@@ -927,8 +1043,6 @@ function renderMissingDetails() {
     row.appendChild(inputEl);
     els.missingPills.appendChild(row);
   }
-
-  updateSaveCheckedButton();
 }
 
 function upsertPreviewItem({ id, value, trust = "draft", source = "manual" } = {}) {
@@ -948,7 +1062,6 @@ function upsertPreviewItem({ id, value, trust = "draft", source = "manual" } = {
     previewItems.push({ id, value: trimmed, trust, source });
   }
   updateActionButtonStates();
-  updateSaveCheckedButton();
   persistCurrentSessionState().catch(() => {});
 }
 
@@ -969,7 +1082,6 @@ function syncPreviewFromInputs(shouldPersist = true, { refreshMissing = true } =
     }
   }
   updateActionButtonStates();
-  updateSaveCheckedButton();
   if (refreshMissing) {
     renderMissingDetails();
   }
@@ -1283,15 +1395,21 @@ async function sendMessageToTab(tabId, message) {
 }
 
 async function hydrate() {
-  const data = await chrome.storage.local.get([
+  const localArea = getLocalOnboardingStorageArea();
+  const data = await localArea.get([
     STORAGE_KEYS.VAULT_ENTRIES,
     STORAGE_KEYS.ONBOARDING_DISMISSED,
+    STORAGE_KEYS.ONBOARDING_SEEN,
+    STORAGE_KEYS.ONBOARDING_COMPLETED,
     STORAGE_KEYS.API_KEY,
     STORAGE_KEYS.TONE
   ]);
 
   vaultEntries = Array.isArray(data[STORAGE_KEYS.VAULT_ENTRIES]) ? data[STORAGE_KEYS.VAULT_ENTRIES] : [];
   onboardingDismissed = Boolean(data[STORAGE_KEYS.ONBOARDING_DISMISSED]);
+  onboardingCompleted = Boolean(data[STORAGE_KEYS.ONBOARDING_COMPLETED]);
+  onboardingSeen = Boolean(data[STORAGE_KEYS.ONBOARDING_SEEN]);
+  manualOnboardingOpen = false;
   draftTone = typeof data[STORAGE_KEYS.TONE] === "string" ? data[STORAGE_KEYS.TONE] : "concise";
 
   if (els.toneSelect) {
@@ -1303,7 +1421,10 @@ async function hydrate() {
   if (els.obApiKeyInput && savedKey) els.obApiKeyInput.value = savedKey;
 
   updateApiPills(savedKey);
-  updateOnboardingVisibility();
+  const onboardingGate = await openFirstTimeOnboardingOnHydrate(data, localArea);
+  onboardingSeen = onboardingGate.onboardingSeen;
+  onboardingCompleted = onboardingGate.onboardingCompleted;
+  updateOnboardingVisibility(onboardingGate.showOnboarding);
   renderStagedOnboardingList();
   renderStagedSettingsList();
   renderVaultList();
@@ -1328,7 +1449,6 @@ async function hydrate() {
       pendingMissingIds = Array.isArray(sessionState.pendingMissingIds)
         ? sessionState.pendingMissingIds
         : computePendingMissingIds(scannedFields, previewItems, missingDetails);
-      saveToProfileIds = new Set(Array.isArray(sessionState.saveToProfileIds) ? sessionState.saveToProfileIds : []);
       screenshotQuestions = Array.isArray(sessionState.screenshotQuestions) ? sessionState.screenshotQuestions : [];
       screenshotSummary = sessionState.screenshotSummary || "";
       skippedSensitiveCount = Number(sessionState.skippedSensitiveCount || 0);
@@ -1357,8 +1477,11 @@ async function hydrate() {
 }
 
 async function handleIgnoreOnboarding() {
+  onboardingSeen = true;
+  onboardingCompleted = true;
   onboardingDismissed = true;
-  await chrome.storage.local.set({ [STORAGE_KEYS.ONBOARDING_DISMISSED]: true });
+  manualOnboardingOpen = false;
+  await markOnboardingCompleted(getLocalOnboardingStorageArea());
   updateOnboardingVisibility();
   switchTab("fill");
 }
@@ -1379,9 +1502,15 @@ async function handleOnboardingSaveAndTest() {
     if (!res?.ok) {
       throw new Error(res?.error || "Connection test failed.");
     }
+    onboardingSeen = true;
+    onboardingCompleted = true;
+    onboardingDismissed = true;
     await chrome.storage.local.set({
       [STORAGE_KEYS.API_KEY]: apiKey,
-      [STORAGE_KEYS.MODEL]: GEMINI_DEFAULT_MODEL
+      [STORAGE_KEYS.MODEL]: GEMINI_DEFAULT_MODEL,
+      [STORAGE_KEYS.ONBOARDING_SEEN]: true,
+      [STORAGE_KEYS.ONBOARDING_COMPLETED]: true,
+      [STORAGE_KEYS.ONBOARDING_DISMISSED]: true
     });
     els.apiKeyInput.value = apiKey;
     updateApiPills(apiKey);
@@ -1557,9 +1686,14 @@ async function handleSaveOnboarding() {
   }
 
   mergeSafeVaultEntries(validItems);
+  onboardingSeen = true;
+  onboardingCompleted = true;
   onboardingDismissed = true;
+  manualOnboardingOpen = false;
   await chrome.storage.local.set({
     [STORAGE_KEYS.VAULT_ENTRIES]: vaultEntries,
+    [STORAGE_KEYS.ONBOARDING_SEEN]: true,
+    [STORAGE_KEYS.ONBOARDING_COMPLETED]: true,
     [STORAGE_KEYS.ONBOARDING_DISMISSED]: true
   });
 
@@ -1592,7 +1726,6 @@ async function handleAddVaultSubmit(event) {
 async function handleWipeData() {
   await chrome.storage.local.remove([
     STORAGE_KEYS.VAULT_ENTRIES,
-    STORAGE_KEYS.ONBOARDING_DISMISSED,
     STORAGE_KEYS.API_KEY,
     STORAGE_KEYS.MODEL,
     STORAGE_KEYS.TONE
@@ -1601,13 +1734,16 @@ async function handleWipeData() {
   vaultEntries = [];
   stagedOnboardingEntries = [];
   stagedSettingsEntries = [];
-  onboardingDismissed = false;
+  onboardingSeen = true;
+  onboardingCompleted = true;
+  onboardingDismissed = true;
+  manualOnboardingOpen = false;
+  await markOnboardingCompleted(getLocalOnboardingStorageArea());
   draftTone = "concise";
   scannedFields = [];
   previewItems = [];
   missingDetails = [];
   pendingMissingIds = [];
-  saveToProfileIds.clear();
   screenshotQuestions = [];
   screenshotSummary = "";
   skippedSensitiveCount = 0;
@@ -1671,7 +1807,6 @@ async function handleScanPage() {
   previewItems = [];
   missingDetails = [];
   pendingMissingIds = [];
-  saveToProfileIds.clear();
   activeAppliedCount = 0;
   lastScanFailed = false;
   fallbackDismissed = false;
@@ -1865,57 +2000,6 @@ async function handleCaptureFallback({ fromAutoScan = false } = {}) {
   }
 }
 
-async function saveCheckedDetailsToProfile({ explicit = false } = {}) {
-  const fieldById = new Map(scannedFields.map((f) => [f.id, f]));
-  const valueById = new Map(previewItems.map((p) => [p.id, String(p.value || "").trim()]));
-  const checkedCandidates = [];
-  const checkedIds = [];
-
-  for (const fieldId of saveToProfileIds) {
-    const field = fieldById.get(fieldId);
-    const val = valueById.get(fieldId) || "";
-    if (!field || !val) continue;
-    checkedCandidates.push({ label: field.label || field.id, value: val });
-    checkedIds.push(fieldId);
-  }
-
-  if (checkedCandidates.length === 0) {
-    if (explicit) setScanStatus("Enter a value and tick Save to profile first.", "warn");
-    return { savedCount: 0, blockedCount: 0 };
-  }
-
-  const { safeEntries, blockedCount, blockedPasswordCount } = partitionSafeProfileSaves(checkedCandidates);
-  const blockedWarning =
-    blockedPasswordCount > 0 ? PASSWORD_WARNING_NOTICE : CALM_SENSITIVE_NOTICE;
-  if (blockedCount > 0) {
-    skippedSensitiveCount += blockedCount;
-    updateBanners();
-    setScanStatus(blockedWarning, "warn");
-  }
-
-  let savedCount = 0;
-  if (safeEntries.length > 0) {
-    savedCount = mergeSafeVaultEntries(safeEntries);
-    await persistVaultEntries();
-    renderVaultList();
-    for (const id of checkedIds) {
-      const f = fieldById.get(id);
-      const val = valueById.get(id) || "";
-      if (f && !isSensitiveText(`${f.label || ""} ${val}`)) {
-        saveToProfileIds.delete(id);
-      }
-    }
-    updateSaveCheckedButton();
-    renderMissingDetails();
-    if (explicit && blockedCount === 0) {
-      setScanStatus(`Saved ${savedCount} detail(s) to your profile for future forms.`, "ok");
-    }
-    await persistCurrentSessionState();
-  }
-
-  return { savedCount, blockedCount, blockedPasswordCount };
-}
-
 async function handleApproveAndFill() {
   syncPreviewFromInputs(false, { refreshMissing: false });
   if (previewItems.length === 0) {
@@ -1943,7 +2027,6 @@ async function handleApproveAndFill() {
     if (isSensitiveText(combined)) {
       blockedSensitiveTyped += 1;
       if (isPasswordText(combined)) blockedPasswordTyped += 1;
-      saveToProfileIds.delete(item.id);
     } else {
       safePreviewItems.push(item);
     }
@@ -1953,13 +2036,10 @@ async function handleApproveAndFill() {
     updateBanners();
   }
 
-  const { savedCount, blockedCount, blockedPasswordCount } = await saveCheckedDetailsToProfile({ explicit: false });
   const effectiveWarning =
-    blockedPasswordTyped > 0 || blockedPasswordCount > 0
-      ? PASSWORD_WARNING_NOTICE
-      : CALM_SENSITIVE_NOTICE;
+    blockedPasswordTyped > 0 ? PASSWORD_WARNING_NOTICE : CALM_SENSITIVE_NOTICE;
   if (safePreviewItems.length === 0) {
-    if (blockedSensitiveTyped > 0 || blockedCount > 0) {
+    if (blockedSensitiveTyped > 0) {
       setScanStatus(effectiveWarning, "warn");
     }
     return;
@@ -1969,15 +2049,13 @@ async function handleApproveAndFill() {
     const tab = await getActiveTab();
     const res = await sendMessageToTab(tab.id, { type: "PD_APPLY", filled: safePreviewItems });
     activeAppliedCount = Number(res?.applied || 0);
-    const savedNote = savedCount > 0 ? ` Saved ${savedCount} to profile.` : "";
-    const sensitiveNote =
-      blockedSensitiveTyped > 0 || blockedCount > 0 ? ` ${effectiveWarning}` : "";
+    const sensitiveNote = blockedSensitiveTyped > 0 ? ` ${effectiveWarning}` : "";
     const msg =
       activeAppliedCount > 0
-        ? `Filled ${activeAppliedCount} field(s).${savedNote}${sensitiveNote} Check the page before you submit.`
+        ? `Filled ${activeAppliedCount} field(s).${sensitiveNote} Check the page before you submit.`
         : "Could not write directly — use per-field Copy buttons.";
     updateActionButtonStates();
-    if (!hasSavedKey && pendingMissingIds.length > 0 && blockedSensitiveTyped === 0 && blockedCount === 0) {
+    if (!hasSavedKey && pendingMissingIds.length > 0 && blockedSensitiveTyped === 0) {
       setScanStatus(MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
     } else {
       setScanStatus(msg, activeAppliedCount > 0 ? "ok" : "warn");
@@ -2013,7 +2091,6 @@ async function handleClearHighlights() {
   previewItems = cleared.previewItems;
   missingDetails = cleared.missingDetails;
   pendingMissingIds = cleared.pendingMissingIds;
-  saveToProfileIds.clear();
   screenshotQuestions = cleared.screenshotQuestions;
   screenshotSummary = cleared.screenshotSummary;
   skippedSensitiveCount = cleared.skippedSensitiveCount;
@@ -2035,9 +2112,15 @@ async function handleClearHighlights() {
 async function handleSaveApi() {
   const apiKey = els.apiKeyInput.value.trim();
 
+  onboardingSeen = true;
+  onboardingCompleted = true;
+  onboardingDismissed = true;
   await chrome.storage.local.set({
     [STORAGE_KEYS.API_KEY]: apiKey,
-    [STORAGE_KEYS.MODEL]: GEMINI_DEFAULT_MODEL
+    [STORAGE_KEYS.MODEL]: GEMINI_DEFAULT_MODEL,
+    [STORAGE_KEYS.ONBOARDING_SEEN]: true,
+    [STORAGE_KEYS.ONBOARDING_COMPLETED]: true,
+    [STORAGE_KEYS.ONBOARDING_DISMISSED]: true
   });
   updateApiPills(apiKey);
   updateOnboardingVisibility();
@@ -2163,10 +2246,9 @@ if (typeof document !== "undefined") {
   });
   els.saveOnboardingBtn.addEventListener("click", () => handleSaveOnboarding().catch(() => {}));
 
-  els.reopenOnboardingBtn.addEventListener("click", async () => {
-    onboardingDismissed = false;
-    await chrome.storage.local.set({ [STORAGE_KEYS.ONBOARDING_DISMISSED]: false });
-    els.onboardingCard.classList.remove("hidden");
+  els.reopenOnboardingBtn.addEventListener("click", () => {
+    manualOnboardingOpen = true;
+    updateOnboardingVisibility();
     switchTab("fill");
   });
   els.addVaultFieldBtn.addEventListener("click", () => {
@@ -2215,9 +2297,6 @@ if (typeof document !== "undefined") {
     await persistCurrentSessionState();
   });
   els.approveFillBtn.addEventListener("click", () => handleApproveAndFill().catch(() => {}));
-  els.saveCheckedProfileBtn?.addEventListener("click", () =>
-    saveCheckedDetailsToProfile({ explicit: true }).catch(() => {})
-  );
   els.undoFillBtn.addEventListener("click", handleUndo);
   els.clearHighlightsBtn.addEventListener("click", handleClearHighlights);
 

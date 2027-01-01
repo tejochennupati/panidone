@@ -66,7 +66,13 @@ import {
   mergeScreenshotQuestions,
   shouldAutoCaptureFallback,
   buildScreenshotCopyAllText,
-  saveInlineDetailToMemory
+  saveInlineDetailToMemory,
+  NOT_IN_PROFILE_LABEL,
+  commitDirectMissingRowSave,
+  getLocalOnboardingStorageArea,
+  shouldShowFirstTimeOnboarding,
+  markOnboardingCompleted,
+  openFirstTimeOnboardingOnHydrate
 } from "../panidone-extension/popup.js";
 
 const require = createRequire(import.meta.url);
@@ -246,7 +252,7 @@ test("matcher.js excludes sensitive entries, separates verified vs draft items, 
   assert.equal(isSensitiveText("Bank Account IFSC"), true);
   assert.equal(isSensitiveText("Card CVV"), true);
   assert.equal(isSensitiveText("Projects & Skills"), false);
-  assert.match(CALM_SENSITIVE_NOTICE, /bank details, passwords, and IDs/i);
+  assert.equal(CALM_SENSITIVE_NOTICE, "Please don't give bank details, passwords, or private IDs.");
 
   const text = vaultEntriesToText([
     { label: "Name", value: "Surya", enabled: true },
@@ -1172,7 +1178,8 @@ test("popup.js session state persistence and popup.html/css editorial review con
   assert.equal(scanCardMock.classList.contains("is-iframe-fallback"), false);
   assert.equal(introMock.classList.contains("hidden"), true);
   assert.equal(stepsMock.classList.contains("hidden"), true);
-  assert.equal(draftRowMock.classList.contains("hidden"), false);
+  assert.equal(draftRowMock.classList.contains("hidden"), true);
+  assert.equal(helperMock.classList.contains("hidden"), true);
   assert.equal(approveRowMock.classList.contains("hidden"), false);
   assert.equal(shotMock.classList.contains("hidden"), true);
 
@@ -1195,6 +1202,7 @@ test("popup.js session state persistence and popup.html/css editorial review con
   assert.equal(introMock.classList.contains("hidden"), false);
   assert.equal(stepsMock.classList.contains("hidden"), false);
   assert.equal(draftRowMock.classList.contains("hidden"), false);
+  assert.equal(helperMock.classList.contains("hidden"), false);
   assert.equal(approveRowMock.classList.contains("hidden"), false);
 
   // Iframe/fallback mode reclaims space by hiding Details to fill & Approve & Fill while keeping Copy-Ready Answers on top
@@ -1277,9 +1285,122 @@ test("popup.js session state persistence and popup.html/css editorial review con
   assert.doesNotMatch(html, /Write Missing Answers|Draft Blank Questions|Fill Empty Boxes/);
   assert.match(
     html,
-    /Add what's left for this form\. Tick "Save to profile" so you don't type it again next time\./
+    /Add what's left for this form and click Save to store it in your Profile\./
   );
-  assert.match(html, /Save to profile/);
+  assert.doesNotMatch(html, /Save to profile|saveCheckedProfileBtn/);
+
+  // Missing-field rows show "Not in Profile" + single Save button without Fill / Save to profile checkbox
+  assert.equal(NOT_IN_PROFILE_LABEL, "Not in Profile");
+  const popupJsSrc = fs.readFileSync(path.join(extDir, "popup.js"), "utf8");
+  assert.match(popupJsSrc, /markerTag\.textContent\s*=\s*NOT_IN_PROFILE_LABEL/);
+  assert.match(popupJsSrc, /missingSaveBtn\.textContent\s*=\s*"Save"/);
+  assert.match(popupJsSrc, /rowActions\.append\(markerTag,\s*missingSaveBtn\)/);
+  assert.doesNotMatch(popupJsSrc, /missingFillBtn|saveToProfileIds|Save to profile/);
+
+  const savedDirectRow = commitDirectMissingRowSave({
+    fieldId: "pd_state",
+    label: "state",
+    inputValue: "Telangana",
+    currentEntries: [{ label: "Name", value: "Teja", enabled: true }],
+    previewItems: [],
+    pendingMissingIds: ["pd_state", "pd_zip"]
+  });
+  assert.equal(savedDirectRow.ok, true);
+  assert.equal(savedDirectRow.entry.label, "state");
+  assert.equal(savedDirectRow.entry.value, "Telangana");
+  assert.deepEqual(savedDirectRow.pendingMissingIds, ["pd_zip"]);
+  assert.equal(savedDirectRow.previewItems[0].id, "pd_state");
+  assert.equal(savedDirectRow.previewItems[0].value, "Telangana");
+  assert.equal(savedDirectRow.previewItems[0].trust, "verified");
+
+  const reusedDirectPlan = buildLocalPreviewPlan({
+    fields: [{ id: "pd_state2", tag: "input", type: "text", label: "State" }],
+    vaultEntries: savedDirectRow.entries,
+    profileVault: vaultEntriesToText(savedDirectRow.entries)
+  });
+  assert.equal(reusedDirectPlan.filled[0].value, "Telangana");
+
+  const blockedDirectSensitive = commitDirectMissingRowSave({
+    fieldId: "pd_aadhaar",
+    label: "Aadhaar Number",
+    inputValue: "1234-5678-9012",
+    currentEntries: savedDirectRow.entries,
+    previewItems: savedDirectRow.previewItems,
+    pendingMissingIds: savedDirectRow.pendingMissingIds
+  });
+  assert.equal(blockedDirectSensitive.ok, false);
+  assert.equal(blockedDirectSensitive.blocked, true);
+  assert.equal(blockedDirectSensitive.warning, CALM_SENSITIVE_NOTICE);
+  const blockedDirectPwd = commitDirectMissingRowSave({
+    fieldId: "pd_pwd",
+    label: "Password",
+    inputValue: "mySecret123",
+    currentEntries: savedDirectRow.entries,
+    previewItems: savedDirectRow.previewItems,
+    pendingMissingIds: savedDirectRow.pendingMissingIds
+  });
+  assert.equal(blockedDirectPwd.ok, false);
+  assert.equal(blockedDirectPwd.blocked, true);
+  assert.equal(blockedDirectPwd.warning, PASSWORD_WARNING_NOTICE);
+
+  // One-time onboarding gate: shows ONLY on very first open after install,
+  // stays hidden on subsequent normal opens (whether closed or "Skip for now" clicked),
+  // and Setup Guide opens manually without re-enabling auto-popup on future opens.
+  const storeData = {};
+  const mockLocalArea = {
+    async get(keys) {
+      const out = {};
+      for (const k of Array.isArray(keys) ? keys : [keys]) {
+        if (k in storeData) out[k] = storeData[k];
+      }
+      return out;
+    },
+    async set(obj) {
+      Object.assign(storeData, obj);
+    }
+  };
+
+  const firstOpen = await openFirstTimeOnboardingOnHydrate(storeData, mockLocalArea);
+  assert.equal(firstOpen.showOnboarding, true);
+  assert.equal(storeData.pd_onboarding_seen, true);
+
+  // Second open even without clicking "Skip for now" skips auto-onboarding
+  const secondOpen = await openFirstTimeOnboardingOnHydrate(storeData, mockLocalArea);
+  assert.equal(secondOpen.showOnboarding, false);
+
+  // Clicking "Skip for now" persists completion so future opens stay in normal Fill Form view
+  await markOnboardingCompleted(mockLocalArea);
+  assert.equal(storeData.onboardingCompleted, true);
+  assert.equal(storeData.onboardingDismissed, true);
+  const afterSkipOpen = await openFirstTimeOnboardingOnHydrate(storeData, mockLocalArea);
+  assert.equal(afterSkipOpen.showOnboarding, false);
+
+  // Manual Setup Guide shows onboarding only while explicitly opened, without clearing stored flags
+  assert.equal(
+    shouldShowFirstTimeOnboarding({
+      seen: storeData.pd_onboarding_seen,
+      completed: storeData.onboardingCompleted,
+      dismissed: storeData.onboardingDismissed,
+      manualOpen: true
+    }),
+    true
+  );
+  assert.equal(
+    shouldShowFirstTimeOnboarding({
+      seen: storeData.pd_onboarding_seen,
+      completed: storeData.onboardingCompleted,
+      dismissed: storeData.onboardingDismissed,
+      manualOpen: false
+    }),
+    false
+  );
+
+  // Fallback storage works safely if chrome.storage.local is unavailable
+  const fallbackLocal = getLocalOnboardingStorageArea(undefined);
+  await markOnboardingCompleted(fallbackLocal);
+  const fallbackRead = await fallbackLocal.get(["pd_onboarding_seen", "onboardingCompleted"]);
+  assert.equal(fallbackRead.pd_onboarding_seen, true);
+  assert.equal(fallbackRead.onboardingCompleted, true);
   assert.match(
     html,
     /Drafts answers with Gemini for empty boxes on this form \(review before filling\)\./

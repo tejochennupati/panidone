@@ -36,6 +36,8 @@ export const DEFAULT_RETRY_DELAY_MS = 300;
 export const STORAGE_KEYS = {
   VAULT_ENTRIES: "vaultEntries",
   ONBOARDING_DISMISSED: "onboardingDismissed",
+  ONBOARDING_SEEN: "pd_onboarding_seen",
+  ONBOARDING_COMPLETED: "onboardingCompleted",
   API_KEY: "geminiApiKey",
   PROXY_URL: "geminiProxyUrl",
   MODEL: "geminiModel",
@@ -786,8 +788,16 @@ export async function extractProfileFromDocument(
 }
 
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
-  chrome.runtime.onInstalled.addListener(() => {
+  chrome.runtime.onInstalled.addListener((details) => {
     console.info("PaniDone MV3 service worker ready (Gemini BYOK + Local Vault).");
+    if (details?.reason === "install" && chrome.storage?.local) {
+      chrome.storage.local
+        .set({
+          [STORAGE_KEYS.ONBOARDING_SEEN]: false,
+          [STORAGE_KEYS.ONBOARDING_COMPLETED]: false
+        })
+        .catch(() => {});
+    }
   });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

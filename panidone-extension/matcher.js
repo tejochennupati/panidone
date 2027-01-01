@@ -12,7 +12,7 @@ const NON_PERSONAL_NAME_PATTERN =
   /\b(?:company|org(?:anization)?|employer|business|firm|startup|project|domain|team|user|account|bank|college|school|university|institute|product|app|repo(?:sitory)?|file|event|track|city|street|emergency|father(?:'s|s)?|mother(?:'s|s)?|parent(?:'s|s)?|spouse(?:'s|s)?|guardian(?:'s|s)?)\s*name\b|\bname\s+of\s+(?:the\s+)?(?:company|org(?:anization)?|project|school|college|university|institute|team|business|firm|startup|bank)\b/i;
 
 export const CALM_SENSITIVE_NOTICE =
-  "For your security, I skipped bank details, passwords, and IDs—please enter those yourself.";
+  "Please don't give bank details, passwords, or private IDs.";
 
 export const PASSWORD_WARNING_NOTICE =
   "Be careful with your passwords—don't save them here. Enter passwords yourself.";
