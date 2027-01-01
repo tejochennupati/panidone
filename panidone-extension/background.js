@@ -51,8 +51,10 @@ export function sanitizeErrorMessage(message) {
   return String(message || "Request failed.")
     .replace(/\bAIza[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
     .replace(/\bsk[_-][A-Za-z0-9_-]{6,}\b/gi, "[REDACTED]")
+    .replace(/\bghp_[A-Za-z0-9]{8,}\b/g, "[REDACTED]")
     .replace(/\bBearer\s+[A-Za-z0-9._-]{6,}/gi, "Bearer [REDACTED]")
     .replace(/\bx-goog-api-key\s*[:=]\s*\S+/gi, "x-goog-api-key: [REDACTED]")
+    .replace(/("?(?:api[_-]?key|authorization|token|secret)"?\s*[:=]\s*"?)[^"\s,}]+/gi, "$1[REDACTED]")
     .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
 }
 
@@ -70,8 +72,11 @@ export function resolveGeminiTransport({
   const { model: cleanModel } = normalizeGeminiModel(model);
 
   if (cleanProxy) {
-    if (!/^https?:\/\//i.test(cleanProxy)) {
-      throw new Error("Proxy URL must start with http:// or https://.");
+    if (
+      !/^https:\/\//i.test(cleanProxy) &&
+      !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(cleanProxy)
+    ) {
+      throw new Error("Proxy URL must use https:// (or localhost for local development).");
     }
     const headers = { "Content-Type": "application/json" };
     if (cleanKey) headers["x-goog-api-key"] = cleanKey;
@@ -806,8 +811,12 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     }
 
     const isSameExtension =
-      !sender?.id || !chrome.runtime?.id || sender.id === chrome.runtime.id;
-    const isExtensionUiOnly = !sender?.tab && isSameExtension;
+      !chrome.runtime?.id || sender?.id === chrome.runtime.id;
+    const isExtensionOrigin =
+      !sender?.url ||
+      !chrome.runtime?.getURL ||
+      sender.url.startsWith(chrome.runtime.getURL(""));
+    const isExtensionUiOnly = !sender?.tab && isSameExtension && isExtensionOrigin;
 
     if (msg.type === "PD_TEST_CONNECTION") {
       if (!isExtensionUiOnly) {

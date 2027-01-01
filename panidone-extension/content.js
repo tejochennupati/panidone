@@ -25,7 +25,7 @@
   ]);
 
   const SENSITIVE_HINT_REGEX =
-    /(\bpassword\b|\bpasscode\b|\bpassphrase\b|\bpwd\b|\bpin\b|\botp\b|\bone[-_\s]?time\b|\baadhaar\b|\badhar\b|\bgov(?:ernmen)?t\s*id\b|\bpan\s*(?:card|no|number)?\b|\bcvv\b|\bcvc\b|\bssn\b|\bpassport\b|\bbank\s*account\b|\brouting\s*(?:no|number)?\b|\bifsc\b|\bcredit\s*card\b|\bdebit\s*card\b|\btax\s*id\b)/i;
+    /(\bpassword\b|\bpasscode\b|\bpassphrase\b|\bpwd\b|\bpin\b|\botp\b|\bone[-_\s]?time\b|\baadhaar\b|\badhar\b|\bgov(?:ernmen)?t\s*id\b|\bpan\s*(?:card|no|number)?\b|\bcvv\b|\bcvc\b|\bssn\b|\bpassport\b|\bbank\s*account\b|\brouting\s*(?:no|number)?\b|\bifsc\b|\bcredit\s*card\b|\bdebit\s*card\b|\btax\s*id\b|\b(?:api|secret|private)\s*key\b|\baccess\s*token\b|\bAIza[0-9A-Za-z_-]{20,}\b|\bsk-[A-Za-z0-9_-]{16,}\b|\bghp_[A-Za-z0-9]{20,}\b|\b\d{4}[-\s]\d{4}[-\s]\d{4}(?:[-\s]\d{4})?\b|\b\d{3}-\d{2}-\d{4}\b)/i;
 
   const fieldRegistry = new Map();
   const originalVisualState = new Map();
@@ -86,10 +86,10 @@
     return collapseWhitespace(labelEl.innerText || labelEl.textContent);
   }
 
-  function getReadableLabel(el, doc = document) {
+  function getReadableLabel(el, doc = typeof document !== "undefined" ? document : null) {
     if (!el) return "";
 
-    if (el.id && typeof doc.querySelector === "function") {
+    if (el.id && typeof doc?.querySelector === "function") {
       const escapeFn =
         typeof CSS !== "undefined" && typeof CSS.escape === "function"
           ? CSS.escape
@@ -106,7 +106,7 @@
     }
 
     const labelledBy = el.getAttribute?.("aria-labelledby");
-    if (labelledBy && typeof doc.getElementById === "function") {
+    if (labelledBy && typeof doc?.getElementById === "function") {
       const joined = labelledBy
         .split(/\s+/)
         .map((refId) => extractLabelText(doc.getElementById(refId)))
@@ -370,14 +370,18 @@
     for (const item of pendingPlan) {
       const el = fieldRegistry.get(item.id);
       if (el && item.value != null) {
+        const strVal = String(item.value);
+        if (isSensitiveField(el, getReadableLabel(el)) || SENSITIVE_HINT_REGEX.test(strVal)) {
+          continue;
+        }
         if (!previousValues.has(item.id)) {
           previousValues.set(item.id, getElementValue(el));
         }
-        setNativeValue(el, String(item.value));
+        setNativeValue(el, strVal);
         markVisualState(el, {
           outline: "2px solid #E09F1F",
           status: "preview",
-          title: `PaniDone preview: ${String(item.value ?? "")}`
+          title: `PaniDone preview: ${strVal}`
         });
         count += 1;
       }
@@ -393,10 +397,13 @@
     for (const item of pendingPlan) {
       const el = fieldRegistry.get(item.id);
       if (el && item.value != null) {
+        const targetVal = String(item.value);
+        if (isSensitiveField(el, getReadableLabel(el)) || SENSITIVE_HINT_REGEX.test(targetVal)) {
+          continue;
+        }
         if (!previousValues.has(item.id)) {
           previousValues.set(item.id, getElementValue(el));
         }
-        const targetVal = String(item.value);
         const ok =
           getElementValue(el) === targetVal ? true : setNativeValue(el, targetVal);
         if (ok) {
@@ -472,6 +479,9 @@
     globalThis.__paniDoneInitialized = true;
 
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (_sender?.id && chrome.runtime?.id && _sender.id !== chrome.runtime.id) {
+        return false;
+      }
       if (!msg || typeof msg.type !== "string") {
         return false;
       }

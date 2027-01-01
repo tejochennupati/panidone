@@ -1061,6 +1061,29 @@ test("content.js scans telemetry, skips sensitive inputs, triggers React _valueT
   assert.equal(bioTextarea.value, "Existing point");
   assert.equal(bioTextarea.style.outline, "2px solid #E09F1F");
   contentHelpers.clearHighlights();
+
+  // Security defense-in-depth: raw API keys/Aadhaar patterns blocked by matcher, remote http proxy blocked, and DOM refuses sensitive payloads
+  assert.equal(isSensitiveText("AIzaDummySecretKey1234567890"), true);
+  assert.equal(isSensitiveText("1234-5678-9012"), true);
+  assert.throws(
+    () => resolveGeminiTransport({ apiKey: "AIzaDummySecretKey1234567890", proxyUrl: "http://evil.example.com/proxy" }),
+    /https:\/\//i
+  );
+  assert.equal(
+    sanitizeErrorMessage('{"error":{"api_key":"secret123","token":"tok999"}}'),
+    '{"error":{"api_key":"[REDACTED]","token":"[REDACTED]"}}'
+  );
+  const nameCheckInput = makeMockElement({ id: "fullname", ariaLabel: "Full Name" });
+  contentHelpers.scanPageTelemetry({
+    querySelector: () => null,
+    getElementById: () => null,
+    querySelectorAll(sel) {
+      return sel === "iframe" ? [] : [nameCheckInput];
+    }
+  });
+  assert.equal(contentHelpers.previewPlan([{ id: "pd_0", value: "1234-5678-9012" }]), 0);
+  assert.equal(contentHelpers.applyPendingPlan([{ id: "pd_0", value: "AIzaDummySecretKey1234567890" }]), 0);
+  assert.equal(nameCheckInput.value, "");
 });
 
 test("popup.js session state persistence and popup.html/css editorial review controls work cleanly", async () => {

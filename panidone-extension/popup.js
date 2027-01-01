@@ -150,6 +150,14 @@ export function getSessionStorageArea(chromeObj = typeof chrome !== "undefined" 
   };
 }
 
+function redactSessionTokens(text) {
+  return String(text || "")
+    .replace(/\bAIza[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
+    .replace(/\bsk[_-][A-Za-z0-9_-]{6,}\b/gi, "[REDACTED]")
+    .replace(/\bghp_[A-Za-z0-9]{8,}\b/g, "[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{6,}/gi, "Bearer [REDACTED]");
+}
+
 /**
  * Persists non-secret scan/draft/screenshot state across popup close/reopen.
  */
@@ -168,9 +176,9 @@ export async function savePopupSessionState(state, storageArea = getSessionStora
     iframeCount: Number(state?.iframeCount || 0),
     scanFailed: Boolean(state?.scanFailed),
     fallbackDismissed: Boolean(state?.fallbackDismissed),
-    gapInstruction: String(state?.gapInstruction || ""),
+    gapInstruction: redactSessionTokens(state?.gapInstruction),
     planSource: String(state?.planSource || ""),
-    statusMessage: String(state?.statusMessage || ""),
+    statusMessage: redactSessionTokens(state?.statusMessage),
     statusTone: String(state?.statusTone || ""),
     appliedCount: Number(state?.appliedCount || 0),
     updatedAt: Date.now()
