@@ -1,27 +1,26 @@
 # PaniDone
 
-A lightweight browser extension that helps you fill forms faster — with preview, approval, and undo.
+Stop retyping the same application over and over — fill forms, textareas, and open-ended answers in seconds with preview, approval, and instant undo.
 
-## Quick Setup
+## The Problem & Why PaniDone
+
+- Job portals, intake forms, and long textarea questions waste hours repeating profile details and drafting answers from scratch.
+- PaniDone scans the page, matches your saved profile, drafts answers for textareas/questions, highlights previews (`#E09F1F`), and waits for your **Approve & Fill** — with zero auto-submit and one-click **Undo**.
+
+## What Makes It Worth Installing
+
+- **Forms + Textareas + Q&A:** Handles standard inputs plus multi-line questions/answers, not just basic autofill.
+- **One-Time Missing Details:** Missing fields show **Not in Profile** with **Save** beside it and a wide box below so you save once and reuse forever.
+- **Embedded / Iframe Ready:** When a page blocks direct DOM fill, switches cleanly to copy-ready answers without a dead approve bar.
+- **Privacy You Can Defend:** Your Gemini API key and profile stay local in your browser; passwords, bank details, and private IDs are skipped automatically.
+
+## 2-Minute Setup
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and choose the `panidone-extension/` folder.
-3. Open PaniDone -> **My Profile & Setup**, add your Gemini API key, save, and test the connection.
+2. Click **Load unpacked** and select `panidone-extension/`.
+3. Open PaniDone (one-time welcome screen includes **Skip for now**), go to **My Profile & Setup**, save your Gemini API key, and run **Test Connection**.
 
-## How It Works
-
-- **One-time welcome:** Appears only on first install; click **Skip for now** to go straight to forms.
-- **Scan:** Click **Scan This Form** to detect fields and preview matches.
-- **Save missing details:** Rows marked **Not in Profile** include a **Save** button beside the label and a wide input box below so you can reuse those details later.
-- **Review & fill:** Click **Approve & Fill** (never auto-submits), **Undo** to revert changes, or **Clear** to reset.
-- **Embedded forms:** When a page blocks direct filling (such as iframes), PaniDone shows copy-ready answers instead.
-
-## Privacy & Security
-
-- Your API key and saved profile stay locally in your browser and are not sent to websites.
-- Sensitive fields like passwords, bank details, and private IDs are skipped automatically.
-
-## Development & Tests
+## Verify
 
 ```bash
 node --check panidone-extension/*.js
