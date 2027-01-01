@@ -1,9 +1,12 @@
 import {
   CALM_SENSITIVE_NOTICE,
   PASSWORD_WARNING_NOTICE,
+  NOT_IN_RESUME_MARKER,
+  detectTextLanguage,
   getSensitiveWarning,
   isPasswordText,
   isSensitiveText,
+  normalizeProfileLabel,
   partitionSafeProfileSaves,
   vaultEntriesToText
 } from "./matcher.js";
@@ -203,16 +206,197 @@ export function syncPostScanView({
   introHeadEl,
   flowStepsEl,
   screenshotWrapEl,
-  fieldsCount = 0
+  draftActionRowEl,
+  detailsHelperNoteEl,
+  missingWrapEl,
+  approveRowEl,
+  fieldsCount = 0,
+  hasScreenshotResults = false,
+  isFallbackMode = false
 } = {}) {
-  const isPostScan = Number(fieldsCount) > 0;
+  const hasFields = Number(fieldsCount) > 0;
+  const hasShot = Boolean(hasScreenshotResults);
+  const isIframeFallback = !hasFields && (hasShot || Boolean(isFallbackMode));
+  const isPostScan = hasFields || isIframeFallback;
   scanCardEl?.classList?.toggle("is-post-scan", isPostScan);
+  scanCardEl?.classList?.toggle("has-screenshot-results", hasShot);
+  scanCardEl?.classList?.toggle("is-iframe-fallback", isIframeFallback);
   introHeadEl?.classList?.toggle("hidden", isPostScan);
   flowStepsEl?.classList?.toggle("hidden", isPostScan);
-  if (isPostScan) {
+  draftActionRowEl?.classList?.toggle("hidden", isIframeFallback);
+  detailsHelperNoteEl?.classList?.toggle("hidden", isIframeFallback);
+  approveRowEl?.classList?.toggle("hidden", isIframeFallback);
+  if (isIframeFallback) {
+    missingWrapEl?.classList?.add("hidden");
+  }
+  if (!hasShot) {
     screenshotWrapEl?.classList?.add("hidden");
   }
   return isPostScan;
+}
+
+/**
+ * Merges newly captured iframe/blocked-page answers with earlier scroll batches,
+ * deduplicating by normalized label while placing newest/updated answers first at the top.
+ */
+export function mergeScreenshotQuestions(existingQuestions = [], incomingQuestions = []) {
+  const normalizeKey = (label) =>
+    String(label || "")
+      .toLowerCase()
+      .replace(/[*:?()]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const existingValid = [];
+  const existingKeys = new Set();
+
+  for (const item of Array.isArray(existingQuestions) ? existingQuestions : []) {
+    if (!item || (!item.label && !item.draft)) continue;
+    const label = String(item.label || "Question").trim();
+    const key = normalizeKey(label);
+    if (!key) continue;
+    existingKeys.add(key);
+    existingValid.push({
+      label,
+      draft: String(item.draft ?? "").trim(),
+      confidence: typeof item.confidence === "number" ? item.confidence : 0.85,
+      needsReview: item.needsReview !== false,
+      isNew: false
+    });
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  const newOrUpdatedFirst = [];
+  const incomingKeys = new Set();
+
+  for (const raw of Array.isArray(incomingQuestions) ? incomingQuestions : []) {
+    if (!raw || (!raw.label && !raw.draft)) continue;
+    const label = String(raw.label || "Question").trim();
+    const draft = String(raw.draft ?? "").trim();
+    const key = normalizeKey(label);
+    if (!key || incomingKeys.has(key)) continue;
+    incomingKeys.add(key);
+
+    if (existingKeys.has(key)) {
+      updatedCount += 1;
+    } else {
+      addedCount += 1;
+    }
+    newOrUpdatedFirst.push({
+      label,
+      draft,
+      confidence: typeof raw.confidence === "number" ? raw.confidence : 0.85,
+      needsReview: raw.needsReview !== false,
+      isNew: true
+    });
+  }
+
+  const preservedEarlier = existingValid.filter((oldItem) => !incomingKeys.has(normalizeKey(oldItem.label)));
+  return {
+    questions: [...newOrUpdatedFirst, ...preservedEarlier],
+    addedCount,
+    updatedCount
+  };
+}
+
+/**
+ * Returns true when Scan This Form should automatically run screenshot-to-Gemini extraction.
+ */
+export function shouldAutoCaptureFallback({
+  scannedCount = 0,
+  iframeCount = 0,
+  scanFailed = false,
+  isInternalPage = false
+} = {}) {
+  if (isInternalPage) return false;
+  return Boolean(
+    scanFailed ||
+      Number(scannedCount) === 0 ||
+      (Number(iframeCount) > 0 && Number(scannedCount) === 0)
+  );
+}
+
+/**
+ * Validates and saves a single user-entered inline detail ("Not in resume" -> Fill -> Save)
+ * into non-sensitive local profile memory, blocking passwords/OTPs/bank/govt IDs.
+ */
+export function saveInlineDetailToMemory({ label = "", value = "", currentEntries = [], sourceLang = "" } = {}) {
+  const cleanLabel = normalizeProfileLabel(label);
+  const cleanValue = String(value ?? "").trim();
+  if (!cleanLabel || !cleanValue) {
+    return { ok: false, blocked: false, warning: "Enter a value before saving.", entries: currentEntries };
+  }
+
+  const combined = `${cleanLabel} ${cleanValue}`;
+  if (isSensitiveText(combined)) {
+    return {
+      ok: false,
+      blocked: true,
+      warning: getSensitiveWarning(combined),
+      entries: currentEntries
+    };
+  }
+
+  const { safeEntries, blockedCount } = partitionSafeProfileSaves([{ label: cleanLabel, value: cleanValue }]);
+  if (blockedCount > 0 || safeEntries.length === 0) {
+    return {
+      ok: false,
+      blocked: true,
+      warning: getSensitiveWarning(combined),
+      entries: currentEntries
+    };
+  }
+
+  const savedItem = safeEntries[0];
+  const resolvedLang = detectTextLanguage(
+    savedItem.value,
+    sourceLang || savedItem.sourceLang || savedItem.detectedLang
+  );
+  const nextEntries = Array.isArray(currentEntries) ? currentEntries.map((e) => ({ ...e })) : [];
+  const existingIdx = nextEntries.findIndex(
+    (e) => String(e?.label || "").trim().toLowerCase() === savedItem.label.toLowerCase()
+  );
+
+  let savedRecord = null;
+  if (existingIdx >= 0) {
+    nextEntries[existingIdx].value = savedItem.value;
+    nextEntries[existingIdx].enabled = true;
+    nextEntries[existingIdx].sourceLang = resolvedLang;
+    nextEntries[existingIdx].detectedLang = resolvedLang;
+    savedRecord = nextEntries[existingIdx];
+  } else {
+    savedRecord = {
+      id: `v_${Date.now()}_${nextEntries.length}`,
+      label: savedItem.label,
+      value: savedItem.value,
+      enabled: true,
+      sourceLang: resolvedLang,
+      detectedLang: resolvedLang
+    };
+    nextEntries.push(savedRecord);
+  }
+
+  return {
+    ok: true,
+    blocked: false,
+    warning: "",
+    entry: savedRecord,
+    entries: nextEntries
+  };
+}
+
+/**
+ * Formats extracted iframe/screenshot answers for one-click Copy All.
+ */
+export function buildScreenshotCopyAllText(questions = []) {
+  return (Array.isArray(questions) ? questions : [])
+    .filter((q) => {
+      const draft = String(q?.draft ?? "").trim();
+      return q && (q.label || draft) && draft !== "" && !/^not in resume\b/i.test(draft);
+    })
+    .map((q) => `${String(q.label || "Question").trim()}: ${String(q.draft).trim()}`)
+    .join("\n\n");
 }
 
 /**
@@ -289,9 +473,8 @@ function initElements() {
     scanPageBtn: document.getElementById("scanPageBtn"),
     clearHighlightsBtn: document.getElementById("clearHighlightsBtn"),
     sensitiveNoticeBanner: document.getElementById("sensitiveNoticeBanner"),
-    blockedFallbackCard: document.getElementById("blockedFallbackCard"),
-    captureFallbackBtn: document.getElementById("captureFallbackBtn"),
-    dismissFallbackBtn: document.getElementById("dismissFallbackBtn"),
+    draftActionRow: document.getElementById("draftActionRow"),
+    detailsHelperNote: document.getElementById("detailsHelperNote"),
     gapInput: document.getElementById("gapInput"),
     toneSelect: document.getElementById("toneSelect"),
     previewBtn: document.getElementById("previewBtn"),
@@ -301,9 +484,11 @@ function initElements() {
     saveCheckedProfileBtn: document.getElementById("saveCheckedProfileBtn"),
     missingPills: document.getElementById("missingPills"),
     screenshotWrap: document.getElementById("screenshotWrap"),
+    copyAllScreenshotBtn: document.getElementById("copyAllScreenshotBtn"),
     clearScreenshotBtn: document.getElementById("clearScreenshotBtn"),
     screenshotSummary: document.getElementById("screenshotSummary"),
     screenshotList: document.getElementById("screenshotList"),
+    approveRow: document.getElementById("approveRow"),
     approveFillBtn: document.getElementById("approveFillBtn"),
     undoFillBtn: document.getElementById("undoFillBtn"),
     reopenOnboardingBtn: document.getElementById("reopenOnboardingBtn"),
@@ -398,18 +583,6 @@ function updateBanners() {
   if (els.sensitiveNoticeBanner) {
     els.sensitiveNoticeBanner.textContent = CALM_SENSITIVE_NOTICE;
     els.sensitiveNoticeBanner.classList.toggle("hidden", skippedSensitiveCount <= 0);
-  }
-  if (els.blockedFallbackCard) {
-    const showFallback =
-      screenshotQuestions.length === 0 &&
-      (activeStatusMessage !== "" || lastScanFailed || scannedFields.length > 0) &&
-      shouldOfferScreenshotFallback({
-        fieldsCount: scannedFields.length,
-        iframeCount,
-        scanFailed: lastScanFailed,
-        dismissed: fallbackDismissed
-      });
-    els.blockedFallbackCard.classList.toggle("hidden", !showFallback);
   }
 }
 
@@ -641,7 +814,29 @@ function renderMissingDetails() {
     toggleText.textContent = "Save to profile";
     saveToggle.append(checkbox, toggleText);
 
-    top.append(labelSpan, saveToggle);
+    const rowActions = document.createElement("div");
+    rowActions.className = "field-tools";
+
+    const missingFillBtn = document.createElement("button");
+    missingFillBtn.type = "button";
+    missingFillBtn.className = "btn btn-secondary btn-xs";
+    missingFillBtn.textContent = "Fill";
+    missingFillBtn.title = "Fill and save this detail to local memory";
+
+    const missingSaveBtn = document.createElement("button");
+    missingSaveBtn.type = "button";
+    missingSaveBtn.className = "btn btn-primary btn-xs hidden";
+    missingSaveBtn.textContent = "Save";
+
+    if (reason && /^not in resume\b/i.test(reason)) {
+      const markerTag = document.createElement("span");
+      markerTag.className = "pill pill-muted";
+      markerTag.textContent = NOT_IN_RESUME_MARKER;
+      rowActions.append(markerTag);
+    }
+    rowActions.append(missingFillBtn, missingSaveBtn, saveToggle);
+
+    top.append(labelSpan, rowActions);
     row.appendChild(top);
 
     const isMultiLine = field.tag === "textarea" || field.tag === "contenteditable";
@@ -655,6 +850,47 @@ function renderMissingDetails() {
     inputEl.dataset.missingFieldId = field.id;
     inputEl.placeholder = `Enter ${field.label || "detail"}...`;
     inputEl.value = valueById.get(field.id) || "";
+
+    missingFillBtn.addEventListener("click", () => {
+      missingSaveBtn.classList.remove("hidden");
+      missingFillBtn.classList.add("hidden");
+      inputEl.focus();
+    });
+
+    missingSaveBtn.addEventListener("click", async () => {
+      const saveResult = saveInlineDetailToMemory({
+        label: field.label || field.id,
+        value: inputEl.value,
+        currentEntries: vaultEntries
+      });
+      if (!saveResult.ok) {
+        if (saveResult.blocked) {
+          skippedSensitiveCount = Math.max(1, skippedSensitiveCount);
+          updateBanners();
+        }
+        setScanStatus(saveResult.warning || CALM_SENSITIVE_NOTICE, "warn");
+        return;
+      }
+      vaultEntries = saveResult.entries;
+      await persistVaultEntries();
+      renderVaultList();
+      saveToProfileIds.delete(field.id);
+      pendingMissingIds = pendingMissingIds.filter((id) => id !== field.id);
+      upsertPreviewItem({
+        id: field.id,
+        value: saveResult.entry.value,
+        trust: "verified",
+        source: "vault"
+      });
+      renderMissingDetails();
+      if (activeTabInfo.tabId) {
+        sendMessageToTab(activeTabInfo.tabId, { type: "PD_PREVIEW", filled: previewItems }).catch(() => {});
+      }
+      setScanStatus(
+        `Saved "${saveResult.entry.label}" to your profile & previewed in Amber.`,
+        "ok"
+      );
+    });
 
     checkbox.addEventListener("change", () => {
       if (checkbox.checked && isSensitiveText(`${field.label || ""} ${inputEl.value}`)) {
@@ -742,25 +978,42 @@ function syncPreviewFromInputs(shouldPersist = true, { refreshMissing = true } =
   }
 }
 
-function renderScannedFields(fields) {
-  els.fieldCountPill.textContent = `${fields.length} ${fields.length === 1 ? "field" : "fields"}`;
+function applyScanViewLayout() {
   syncPostScanView({
     scanCardEl: els.scanCard,
     introHeadEl: els.scanIntroHead,
     flowStepsEl: els.flowSteps,
     screenshotWrapEl: els.screenshotWrap,
-    fieldsCount: fields.length
+    draftActionRowEl: els.draftActionRow,
+    detailsHelperNoteEl: els.detailsHelperNote,
+    missingWrapEl: els.missingWrap,
+    approveRowEl: els.approveRow,
+    fieldsCount: scannedFields.length,
+    hasScreenshotResults: screenshotQuestions.length > 0,
+    isFallbackMode: lastScanFailed || (scannedFields.length === 0 && iframeCount > 0)
   });
+}
+
+function renderScannedFields(fields) {
+  els.fieldCountPill.textContent = `${fields.length} ${fields.length === 1 ? "field" : "fields"}`;
   renderMissingDetails();
+  applyScanViewLayout();
 }
 
 function renderScreenshotResults() {
   if (!els.screenshotWrap) return;
   const hasQuestions = screenshotQuestions.length > 0;
   els.screenshotWrap.classList.toggle("hidden", !hasQuestions);
+  els.copyAllScreenshotBtn?.classList.toggle("hidden", !hasQuestions);
   els.screenshotSummary.textContent = screenshotSummary || "";
   els.screenshotList.textContent = "";
+  applyScanViewLayout();
   if (!hasQuestions) return;
+
+  els.screenshotWrap.scrollTop = 0;
+  if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+    window.scrollTo(0, 0);
+  }
 
   for (const [idx, item] of screenshotQuestions.entries()) {
     const li = document.createElement("li");
@@ -776,10 +1029,18 @@ function renderScreenshotResults() {
     const tools = document.createElement("div");
     tools.className = "field-tools";
 
+    const isNotInResume = /^not in resume\b/i.test(String(item.draft || "").trim());
+
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "btn btn-secondary btn-xs";
     copyBtn.textContent = "Copy";
+
+    const fillCardBtn = document.createElement("button");
+    fillCardBtn.type = "button";
+    fillCardBtn.className = "btn btn-primary btn-xs";
+    fillCardBtn.textContent = "Fill";
+    fillCardBtn.dataset.inlineFillBtn = String(idx);
 
     const regenBtn = document.createElement("button");
     regenBtn.type = "button";
@@ -787,8 +1048,91 @@ function renderScreenshotResults() {
     regenBtn.textContent = "↻";
     regenBtn.title = "Regenerate answer with Gemini";
 
-    tools.append(copyBtn, regenBtn);
+    if (isNotInResume) {
+      tools.append(fillCardBtn, regenBtn);
+    } else {
+      tools.append(copyBtn, regenBtn);
+    }
     top.append(lbl, tools);
+
+    if (isNotInResume) {
+      const notFoundRow = document.createElement("div");
+      notFoundRow.className = "not-in-resume-row";
+      const badge = document.createElement("span");
+      badge.className = "pill pill-muted";
+      badge.textContent = NOT_IN_RESUME_MARKER;
+      const hint = document.createElement("span");
+      hint.className = "muted";
+      hint.textContent = "Click Fill to add & save for future forms.";
+      notFoundRow.append(badge, hint);
+
+      const inlineRow = document.createElement("div");
+      inlineRow.className = "inline-fill-row hidden";
+      const inlineInput = document.createElement("input");
+      inlineInput.type = "text";
+      inlineInput.className = "preview-input";
+      inlineInput.placeholder = `Enter ${item.label || "value"}...`;
+      const saveInlineBtn = document.createElement("button");
+      saveInlineBtn.type = "button";
+      saveInlineBtn.className = "btn btn-primary btn-xs";
+      saveInlineBtn.textContent = "Save";
+      saveInlineBtn.dataset.inlineSaveBtn = String(idx);
+      const cancelInlineBtn = document.createElement("button");
+      cancelInlineBtn.type = "button";
+      cancelInlineBtn.className = "btn btn-ghost btn-xs";
+      cancelInlineBtn.textContent = "Cancel";
+
+      const commitInlineSave = async () => {
+        const res = saveInlineDetailToMemory({
+          label: item.label || "Detail",
+          value: inlineInput.value,
+          currentEntries: vaultEntries
+        });
+        if (!res.ok) {
+          if (res.blocked) {
+            skippedSensitiveCount = Math.max(1, skippedSensitiveCount);
+            updateBanners();
+          }
+          setStatus(els.scanStatus, res.warning || CALM_SENSITIVE_NOTICE, "warn");
+          return;
+        }
+        vaultEntries = res.entries;
+        await persistVaultEntries();
+        renderVaultList();
+        item.draft = res.entry.value;
+        item.needsReview = false;
+        item.groundingAdjusted = false;
+        renderScreenshotResults();
+        await persistCurrentSessionState();
+        setStatus(
+          els.scanStatus,
+          `Saved "${res.entry.label}" (${res.entry.value}) to your profile.`,
+          "ok"
+        );
+      };
+
+      fillCardBtn.addEventListener("click", () => {
+        notFoundRow.classList.add("hidden");
+        inlineRow.classList.remove("hidden");
+        inlineInput.focus();
+      });
+      cancelInlineBtn.addEventListener("click", () => {
+        inlineRow.classList.add("hidden");
+        notFoundRow.classList.remove("hidden");
+      });
+      saveInlineBtn.addEventListener("click", () => commitInlineSave().catch(() => {}));
+      inlineInput.addEventListener("keydown", (evt) => {
+        if (evt.key === "Enter") {
+          evt.preventDefault();
+          commitInlineSave().catch(() => {});
+        }
+      });
+
+      inlineRow.append(inlineInput, saveInlineBtn, cancelInlineBtn);
+      li.append(top, notFoundRow, inlineRow);
+      els.screenshotList.appendChild(li);
+      continue;
+    }
 
     const ta = document.createElement("textarea");
     ta.className = "preview-input";
@@ -906,6 +1250,9 @@ function renderVaultList() {
         return;
       }
       vaultEntries[index].value = nextVal;
+      const lang = detectTextLanguage(nextVal);
+      vaultEntries[index].sourceLang = lang;
+      vaultEntries[index].detectedLang = lang;
       await persistVaultEntries();
       setStatus(els.vaultStatus, `Updated ${entry.label}.`, "ok");
     });
@@ -919,7 +1266,9 @@ async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) throw new Error("No active browser tab found.");
   if (tab.url && /^(chrome|edge|brave|opera|about|devtools):/i.test(tab.url)) {
-    throw new Error("Browser internal page detected — open a form or click Take Screenshot.");
+    const err = new Error("Browser internal page detected — open a web form tab first.");
+    err.isInternalBrowserPage = true;
+    throw err;
   }
   return tab;
 }
@@ -1052,16 +1401,21 @@ function mergeSafeVaultEntries(incomingEntries) {
     const value = String(item?.value || "").trim();
     if (!label || !value || isSensitiveText(`${label} ${value}`)) continue;
     const key = label.toLowerCase();
+    const lang = detectTextLanguage(value, item?.sourceLang || item?.detectedLang);
     if (byKey.has(key)) {
       vaultEntries[byKey.get(key)].value = value;
       vaultEntries[byKey.get(key)].enabled = true;
+      vaultEntries[byKey.get(key)].sourceLang = lang;
+      vaultEntries[byKey.get(key)].detectedLang = lang;
     } else {
       const idx = vaultEntries.length;
       vaultEntries.push({
         id: `v_${Date.now()}_${idx}`,
         label,
         value,
-        enabled: true
+        enabled: true,
+        sourceLang: lang,
+        detectedLang: lang
       });
       byKey.set(key, idx);
     }
@@ -1176,11 +1530,18 @@ function handleOnboardingCommitCustomField() {
 }
 
 async function handleSaveOnboarding() {
-  const validItems = stagedOnboardingEntries
-    .map((item) => ({
-      label: String(item.label || "").trim(),
-      value: String(item.value || "").trim()
-    }))
+    const validItems = stagedOnboardingEntries
+    .map((item) => {
+      const label = String(item.label || "").trim();
+      const value = String(item.value || "").trim();
+      const lang = detectTextLanguage(value, item.sourceLang || item.detectedLang);
+      return {
+        label,
+        value,
+        sourceLang: lang,
+        detectedLang: lang
+      };
+    })
     .filter((item) => item.label && item.value);
 
   if (validItems.length === 0) {
@@ -1334,14 +1695,13 @@ async function handleScanPage() {
     updateActionButtonStates();
 
     if (scannedFields.length === 0) {
-      setScanStatus(
-        iframeCount > 0
-          ? "Fields live inside an embedded frame — capture below for copy-ready answers."
-          : "No fillable fields detected here — capture below for copy-ready answers.",
-        "warn"
-      );
       updateBanners();
-      await persistCurrentSessionState();
+      if (shouldAutoCaptureFallback({ scannedCount: 0, iframeCount, scanFailed: false })) {
+        await handleCaptureFallback({ fromAutoScan: true });
+      } else {
+        setScanStatus("No fillable fields detected here — capture below for copy-ready answers.", "warn");
+        await persistCurrentSessionState();
+      }
       return;
     }
 
@@ -1352,6 +1712,16 @@ async function handleScanPage() {
     lastScanFailed = true;
     renderScannedFields([]);
     updateActionButtonStates();
+    if (shouldAutoCaptureFallback({
+      scannedCount: 0,
+      iframeCount,
+      scanFailed: true,
+      isInternalPage: Boolean(err?.isInternalBrowserPage)
+    })) {
+      updateBanners();
+      await handleCaptureFallback({ fromAutoScan: true });
+      return;
+    }
     setScanStatus(err?.message || "This form could not be scanned directly.", "warn");
     updateBanners();
     await persistCurrentSessionState();
@@ -1433,14 +1803,20 @@ async function handleDraftMissingOrRegenerate({ targetFieldId = "", forceGemini 
   }
 }
 
-async function handleCaptureFallback() {
+async function handleCaptureFallback({ fromAutoScan = false } = {}) {
   if (!hasSavedKey) {
     setScanStatus(MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
     await persistCurrentSessionState();
     return;
   }
 
-  setScanStatus("Capturing screenshot & reading form questions...");
+  setScanStatus(
+    fromAutoScan
+      ? iframeCount > 0
+        ? "Form is inside a restricted frame — reading screenshot with Gemini..."
+        : "Direct scan blocked or empty — reading screenshot with Gemini..."
+      : "Capturing screenshot & reading form questions..."
+  );
   try {
     const answerPreferences = parseAnswerPreferences({
       tone: els.toneSelect?.value || draftTone,
@@ -1448,20 +1824,36 @@ async function handleCaptureFallback() {
     });
     const res = await chrome.runtime.sendMessage({
       type: "PD_CAPTURE_AND_EXTRACT",
+      vaultEntries,
+      profileVaultText: vaultEntriesToText(vaultEntries),
       userInstruction: answerPreferences.customInstructions,
       tone: answerPreferences.tone,
       answerPreferences
     });
 
-    screenshotQuestions = Array.isArray(res?.questions) ? res.questions : [];
-    screenshotSummary = res?.summary || res?.error || "";
+    const incomingQuestions = Array.isArray(res?.questions) ? res.questions : [];
+    const hadPreviousBatch = screenshotQuestions.length > 0;
+    const merged = hadPreviousBatch
+      ? mergeScreenshotQuestions(screenshotQuestions, incomingQuestions)
+      : { questions: incomingQuestions, addedCount: incomingQuestions.length, updatedCount: 0 };
+
+    screenshotQuestions = merged.questions;
+    if (hadPreviousBatch && res?.ok && incomingQuestions.length > 0) {
+      screenshotSummary = `Showing ${screenshotQuestions.length} total answer(s) (${merged.addedCount} new, ${merged.updatedCount} updated at top).`;
+    } else {
+      screenshotSummary = res?.summary || res?.error || "";
+    }
     renderScreenshotResults();
     updateBanners();
+    els.copyAllScreenshotBtn?.focus?.();
 
     if (res?.missingApiKey) {
       setScanStatus(res.error || MISSING_GEMINI_KEY_ERROR, "err", { missingApiKey: true });
     } else if (res?.ok && screenshotQuestions.length > 0) {
-      setScanStatus(screenshotSummary, "ok");
+      setScanStatus(
+        screenshotSummary || `Extracted ${screenshotQuestions.length} copy-ready answer(s).`,
+        "ok"
+      );
     } else if (screenshotQuestions.length > 0) {
       setScanStatus(res?.error || "Showing your saved info for copy & paste.", "warn");
     } else {
@@ -1800,18 +2192,21 @@ if (typeof document !== "undefined") {
       await persistCurrentSessionState();
     });
   }
-  els.captureFallbackBtn?.addEventListener("click", () => handleCaptureFallback().catch(() => {}));
-  els.dismissFallbackBtn?.addEventListener("click", async () => {
-    fallbackDismissed = true;
-    updateBanners();
-    await persistCurrentSessionState();
-  });
   els.previewBtn.addEventListener("click", () =>
     handleDraftMissingOrRegenerate({ forceGemini: true }).catch(() => {})
   );
   els.toneSelect?.addEventListener("change", async () => {
     draftTone = els.toneSelect.value;
     await chrome.storage.local.set({ [STORAGE_KEYS.TONE]: draftTone });
+  });
+  els.copyAllScreenshotBtn?.addEventListener("click", async () => {
+    const clipText = buildScreenshotCopyAllText(screenshotQuestions);
+    const ok = await copyTextWithFallback(clipText);
+    setStatus(
+      els.scanStatus,
+      ok ? `Copied ${screenshotQuestions.length} answer(s) to clipboard.` : "Copy unavailable.",
+      ok ? "ok" : "warn"
+    );
   });
   els.clearScreenshotBtn?.addEventListener("click", async () => {
     screenshotQuestions = [];

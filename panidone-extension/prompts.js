@@ -1,3 +1,5 @@
+import { buildResumeMemory, detectTextLanguage } from "./matcher.js";
+
 /**
  * Strict JSON prompts and request/response helpers for Gemini BYOK (`generateContent`).
  */
@@ -33,13 +35,19 @@ You are PaniDone, a fast, privacy-first form and application answer companion.
 You receive:
 1. "fields": form fields needing values or drafted answers ({ id, tag, type, label, placeholder, autocomplete?, required?, options? }).
 2. "profile_vault": non-sensitive user résumé facts, links, projects, bio, and experience.
-3. "user_instruction": optional user note, focus hint, or tone guidance.
-4. "tone": requested writing tone ("concise" | "formal" | "student").
-5. "existing_draft": optional existing reviewed values to preserve unless a targeted field is being regenerated.
+3. "resume_memory": structured separation of "verified_background" (headline, education, certifications, experience, shipped projects, skills) and "target_role_and_goals" (explicit target role / future goals).
+4. "user_instruction": optional user note, focus hint, or tone guidance.
+5. "tone": requested writing tone ("concise" | "formal" | "student").
+6. "existing_draft": optional existing reviewed values to preserve unless a targeted field is being regenerated.
 
 Rules:
-- Ground every answer strictly in "profile_vault" and "user_instruction". Never invent fake degrees, employers, metrics, or personal IDs.
+- TWO-TIER ANSWERING RULE:
+  1. Personal / Candidate questions (years of experience, employer, degree/university, city/location, phone, email, projects, work authorization, visa/sponsorship status, certifications, dates): STRICT resume/Vault-only grounding. Never invent, extrapolate, or copy unstated personal claims from visible UI radio labels, job descriptions, or city/country guesses (e.g., NEVER turn "City: Paris" into "Paris University", NEVER output "Eligible to work without sponsorship" unless explicitly stated in "resume_memory" / "profile_vault" / "user_instruction"). If missing, omit from "filled" and place in "missing" with reason "Not in resume".
+  2. General / Concept / Exam questions (e.g., "What is LLM?", "What is API?", "What is MCP?", conceptual or multiple-choice questions): answer clearly and concisely using general knowledge without fabricating personal resume claims, setting "needs_review": true.
+- For multi-item prompts (e.g., "What projects have you done?"), select ONLY the relevant projects from "resume_memory.verified_background.projects" / "experience" without dumping unrelated contact info or inventing metrics.
+- Anchor role-specific answers to "resume_memory.verified_background" and "resume_memory.target_role_and_goals": never default to generic "frontend engineering" when the user's resume specifies AI, Data Science, Automation, Agentic workflows, LangGraph, MCP, or another domain. If target role is ambiguous, align to the resume's stated headline/projects/goals.
 - Strictly follow "user_instruction" and "answer_preferences" for length/format limits (e.g. "2-3 lines"), natural language (English, Telugu, Hindi), requested programming language (e.g. Python, JavaScript, C++, Java, SQL) for coding textareas (clean plain code without markdown fences unless asked), and job/exam context while matching "tone".
+- LANGUAGE-PRESERVING MEMORY RULE: Preserve the user's saved language/script from "resume_memory.field_languages" for matched personal/Vault facts (e.g., Telugu, Tenglish, Hindi, Hinglish, or English)—never translate or rewrite saved personal facts at rest or during form fill unless the form explicitly asks for translation. When the form/question explicitly requests a target language OR for general concept/exam questions (Tier 2), answer in the requested language while keeping Tier-1 personal/eligibility facts strictly grounded.
 - Zero cross-field bleed: keep personal Name separate from Company Name, College Name, Project Name, and Father's Name.
 - Never output passwords, OTPs, PINs, Aadhaar/government IDs, PAN, CVVs, or bank account details.
 - For open-ended questions (e.g. "What do you know about LLMs?", bio, cover note, abstract), write a clean, tailored, human-sounding answer matching "tone", and set "needs_review": true.
@@ -59,10 +67,18 @@ Rules:
 
 export const SCREENSHOT_EXTRACT_PROMPT = `
 You are PaniDone's fast blocked-page / iframe fallback extractor.
-Given ONE screenshot of a visible browser form or portal plus "profile_vault" and optional "user_instruction":
-- Identify visible form fields, essay prompts, and application questions from the image.
+Given ONE screenshot of a visible browser form or portal plus "profile_vault", structured "resume_memory" ("verified_background" vs "target_role_and_goals"), and optional "user_instruction":
+- Identify visible form fields, essay/open-ended prompts (e.g., "What is LLM?", "Why do you want this role?"), and multiple-choice questions (A/B/C/D radio or checkbox options) from the image.
+- For multiple-choice questions, select the best option and return the option label + choice text clearly in "draft" (e.g., "A) Self-Attention").
 - Skip any password, OTP, CVV, bank account, or government/Aadhaar ID fields completely.
-- Draft concise, ready-to-paste answers grounded ONLY in "profile_vault" and "user_instruction" (strictly honoring "answer_preferences" for natural language such as English, Telugu, or Hindi, length rules like "2-3 lines", and requested programming language such as Python/JavaScript/C++ for code answers, matching "tone").
+- TWO-TIER ANSWERING RULE:
+  1. Personal / Candidate questions (years of experience, employer, degree/university, city/location, phone, email, projects, work authorization, visa/sponsorship status, certifications, dates): STRICT resume/Vault-only grounding. Never invent, extrapolate, or copy personal status from visible radio labels, job descriptions, or city/country guesses (e.g., NEVER expand "City: Paris" into "Paris University", and NEVER output "Eligible to work without sponsorship" unless explicitly stated in "resume_memory" / "profile_vault" / "user_instruction"). If a personal/eligibility detail is missing from the resume, set "draft": "Not in resume".
+  2. General / Concept / Exam questions (e.g., "What is LLM?", "What is API?", "What is MCP?", technical MCQs): answer clearly and accurately without inventing personal resume claims.
+- Keep Verified Background (past experience, shipped projects, education, certifications, skills) separate from Target Role & Future Goals.
+- For multi-item questions like "What projects have you done?", return ONLY the matching projects from "resume_memory.verified_background.projects" / "experience" cleanly without dumping unrelated contact/resume text or inventing metrics.
+  - When answering "Why do you want this role?" or role-specific prompts, anchor claims to the saved resume/profile projects and stated goals; NEVER default to generic "frontend engineering" or invent unstated stacks when the resume highlights AI, Data Science, Automation, LangGraph, MCP, etc. If target role is ambiguous, align to the resume's stated headline/goals.
+  - Strictly honor "answer_preferences" for natural language such as English, Telugu, or Hindi, length rules like "2-3 lines", step-by-step style, and requested programming language such as Python/JavaScript/C++ for code answers, matching "tone".
+  - LANGUAGE-PRESERVING MEMORY RULE: Preserve the user's saved language/script from "resume_memory.field_languages" for matched personal/Vault facts unless the form explicitly requests a different target language, while keeping personal/eligibility facts strictly grounded.
 - Return ONLY raw JSON in this exact schema:
 {
   "questions": [
@@ -74,14 +90,16 @@ Given ONE screenshot of a visible browser form or portal plus "profile_vault" an
 
 export const DOCUMENT_IMPORT_PROMPT = `
 You are PaniDone's privacy-first profile extractor.
-Extract useful, non-sensitive form-filling facts from the uploaded resume, document, or notes (e.g., Name, Age, Email, Phone, College, Role, Location, Links, Skills, Projects, Bio).
-STRICT PRIVACY RULES:
+Extract useful, non-sensitive form-filling facts from the uploaded resume, document, or notes, separating Verified Background ("Name", "Age", "Email", "Phone", "Headline", "College", "Certifications", "Experience", "Projects", "Skills", "Links", "Location", "Bio") from explicit "Target Role" and "Future Goals".
+STRICT PRIVACY & ACCURACY RULES:
+- PRESERVE THE EXACT ORIGINAL SCRIPT & LANGUAGE: extract values verbatim in the language/script written by the user (English, Telugu, Tenglish, Hindi, or Hinglish) and include optional "source_lang" ("en" | "te" | "tenglish" | "hi" | "hinglish")—NEVER translate or rewrite saved facts into another language at rest.
+- Preserve the person's actual stated domain/role (e.g., AI Engineer, Automation Specialist, Data Science, LangGraph/MCP) — never rewrite it as generic "frontend engineering".
 - NEVER extract, store, or return passwords, OTPs, PINs, CVVs, bank account numbers, IFSC/routing numbers, Aadhaar numbers, PAN cards, SSNs, or passport/government IDs.
 - Keep each entry concise and ready to paste into standard web forms.
 - Return ONLY raw JSON in this exact schema:
 {
   "entries": [
-    { "label": "Name", "value": "Teja" }
+    { "label": "Name", "value": "Teja", "source_lang": "en" }
   ],
   "skipped_sensitive": 0,
   "summary": "Extracted N safe profile fields."
@@ -153,12 +171,18 @@ export function parseAnswerPreferences({
     }
   }
 
+  let explanationStyle = String(answerPreferences?.explanationStyle || "").trim();
+  if (!explanationStyle && /\bstep\s*by\s*step\b/i.test(baseCustom)) {
+    explanationStyle = "step by step";
+  }
+
   return {
     tone: baseTone,
     customInstructions: baseCustom,
     ...(lengthConstraint ? { lengthConstraint } : {}),
     ...(languagePreference ? { languagePreference } : {}),
     ...(codeLanguage ? { codeLanguage } : {}),
+    ...(explanationStyle ? { explanationStyle } : {}),
     ...(contextStyle ? { contextStyle } : {})
   };
 }
@@ -200,9 +224,17 @@ export function buildGeminiMappingRequestBody({
     answerPreferences
   });
 
+  const resumeMemory = buildResumeMemory(profileVault);
+
   const userPayload = {
     fields: safeFields,
     profile_vault: String(profileVault ?? "").trim(),
+    resume_memory: {
+      verified_background: resumeMemory.verifiedBackground,
+      target_role_and_goals: resumeMemory.targetRoleAndGoals,
+      field_languages: resumeMemory.fieldLanguages || {},
+      dominant_source_lang: resumeMemory.sourceLang || "en"
+    },
     user_instruction: resolvedPrefs.customInstructions,
     tone: resolvedPrefs.tone,
     answer_preferences: resolvedPrefs,
@@ -249,6 +281,7 @@ export function buildGeminiScreenshotRequestBody({
     customInstructions: userInstruction,
     answerPreferences
   });
+  const resumeMemory = buildResumeMemory(profileVault);
 
   return {
     system_instruction: {
@@ -267,6 +300,12 @@ export function buildGeminiScreenshotRequestBody({
           {
             text: JSON.stringify({
               profile_vault: String(profileVault ?? "").trim(),
+              resume_memory: {
+                verified_background: resumeMemory.verifiedBackground,
+                target_role_and_goals: resumeMemory.targetRoleAndGoals,
+                field_languages: resumeMemory.fieldLanguages || {},
+                dominant_source_lang: resumeMemory.sourceLang || "en"
+              },
               user_instruction: resolvedPrefs.customInstructions,
               tone: resolvedPrefs.tone,
               answer_preferences: resolvedPrefs
@@ -532,7 +571,13 @@ export function parseDocumentImportResponse(rawText) {
     const key = label.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    entries.push({ label, value });
+    const detectedLang = detectTextLanguage(value, item.source_lang || item.sourceLang || item.detectedLang || "");
+    entries.push({
+      label,
+      value,
+      sourceLang: detectedLang,
+      detectedLang
+    });
   }
 
   const summary =

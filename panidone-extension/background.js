@@ -12,11 +12,16 @@ import {
   parseDocumentImportResponse
 } from "./prompts.js";
 import {
+  NOT_IN_RESUME_MARKER,
   buildLocalPreviewPlan,
+  buildResumeMemory,
+  detectTextLanguage,
   isNonPersonalNameHint,
   isSensitiveText,
   parseGapNotes,
   parseVaultFacts,
+  repairRoleGroundingDraft,
+  validateGroundedFieldValue,
   vaultEntriesToText
 } from "./matcher.js";
 
@@ -316,6 +321,7 @@ export async function planFillWithGemini(
   const localPlan = buildLocalPreviewPlan({
     fields: safeFields,
     profileVault: combinedVault,
+    vaultEntries,
     gapInstruction: resolvedPrefs.customInstructions,
     existingFills: safeExistingFills
   });
@@ -402,30 +408,44 @@ export async function planFillWithGemini(
         .map((v) => String(v).trim().toLowerCase())
     );
 
-    const geminiItems = parsed.filled
-      .filter((item) => {
-        if (!allowedFieldMap.has(item.id) || item.confidence < 0.55) return false;
-        if (isSensitiveText(item.value)) return false;
-        const field = allowedFieldMap.get(item.id);
-        const labelHint = `${field?.label || ""} ${field?.placeholder || ""}`.toLowerCase();
-        const valNorm = String(item.value || "").trim().toLowerCase();
-        if (
-          isNonPersonalNameHint(labelHint) &&
-          personalNameVals.has(valNorm) &&
-          !gapPairs.some((p) => labelHint.includes(p.key) && p.key !== "name")
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .map((item) => ({
-        id: item.id,
-        label: allowedFieldMap.get(item.id)?.label || item.id,
+    const resumeMemory = buildResumeMemory(combinedVault);
+    const rejectedReasons = new Map();
+    const geminiItems = [];
+    for (const item of parsed.filled) {
+      if (!allowedFieldMap.has(item.id) || item.confidence < 0.55) continue;
+      if (isSensitiveText(item.value)) continue;
+      const field = allowedFieldMap.get(item.id);
+      const labelHint = `${field?.label || ""} ${field?.placeholder || ""}`.toLowerCase();
+      const valNorm = String(item.value || "").trim().toLowerCase();
+      if (
+        isNonPersonalNameHint(labelHint) &&
+        personalNameVals.has(valNorm) &&
+        !gapPairs.some((p) => labelHint.includes(p.key) && p.key !== "name")
+      ) {
+        continue;
+      }
+      const fieldLabel = field?.label || item.id;
+      const groundingCheck = validateGroundedFieldValue({
+        label: fieldLabel,
         value: item.value,
+        resumeMemory,
+        userInstruction: gapInstruction
+      });
+      if (!groundingCheck.grounded) {
+        rejectedReasons.set(item.id, groundingCheck.reason || NOT_IN_RESUME_MARKER);
+        continue;
+      }
+      geminiItems.push({
+        id: item.id,
+        label: fieldLabel,
+        value: groundingCheck.value,
         confidence: item.confidence,
         source: "gemini",
-        trust: "draft"
-      }));
+        trust: "draft",
+        sourceLang: detectTextLanguage(groundingCheck.value),
+        detectedLang: detectTextLanguage(groundingCheck.value)
+      });
+    }
 
     // Merge: when regenerating targetFieldId, preserve existing user edits on all other fields;
     // otherwise prefer Verified Vault facts for untouched fields and merge Gemini drafts.
@@ -474,7 +494,7 @@ export async function planFillWithGemini(
         return {
           id: f.id,
           label: f.label || f.id,
-          reason: modelMissing?.reason || "Not available in Profile Vault.",
+          reason: rejectedReasons.get(f.id) || modelMissing?.reason || NOT_IN_RESUME_MARKER,
           question: modelMissing?.question || `Enter or draft "${f.label || f.id}".`
         };
       });
@@ -581,9 +601,32 @@ export async function captureAndExtractQuestions(
     );
 
     const parsed = parseScreenshotResponse(extractGeminiResponseText(data));
-    const safeQuestions = parsed.questions.filter(
-      (q) => !isSensitiveText(`${q.label} ${q.draft}`)
-    );
+    const resumeMemory = buildResumeMemory(combinedVault);
+    const safeQuestions = parsed.questions
+      .filter((q) => !isSensitiveText(`${q.label} ${q.draft}`))
+      .map((q) => {
+        const checked = validateGroundedFieldValue({
+          label: q.label,
+          value: q.draft,
+          resumeMemory,
+          userInstruction
+        });
+        if (!checked.grounded) {
+          return {
+            ...q,
+            draft: NOT_IN_RESUME_MARKER,
+            needsReview: true,
+            groundingAdjusted: true,
+            sourceLang: "en",
+            detectedLang: "en"
+          };
+        }
+        const finalDraft = checked.repaired ? checked.value : q.draft;
+        const lang = detectTextLanguage(finalDraft);
+        return checked.repaired
+          ? { ...q, draft: finalDraft, needsReview: true, groundingAdjusted: true, sourceLang: lang, detectedLang: lang }
+          : { ...q, sourceLang: lang, detectedLang: lang };
+      });
 
     return {
       ok: true,
@@ -638,7 +681,8 @@ export async function extractProfileFromDocument(
       const key = cleanLbl.toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
-      ordered.push({ label: cleanLbl, value: cleanVal });
+      const lang = detectTextLanguage(cleanVal);
+      ordered.push({ label: cleanLbl, value: cleanVal, sourceLang: lang, detectedLang: lang });
     };
 
     for (const pair of facts._customPairs || []) {
@@ -649,7 +693,12 @@ export async function extractProfileFromDocument(
     if (facts.age) pushIfSafe("Age", facts.age);
     if (facts.email) pushIfSafe("Email", facts.email);
     if (facts.phone) pushIfSafe("Phone", facts.phone);
+    if (facts.headline) pushIfSafe("Headline", facts.headline);
+    if (facts.targetRole) pushIfSafe("Target Role", facts.targetRole);
+    if (facts.futureGoals) pushIfSafe("Future Goals", facts.futureGoals);
     if (facts.education) pushIfSafe("College", facts.education);
+    if (facts.certifications) pushIfSafe("Certifications", facts.certifications);
+    if (facts.experience) pushIfSafe("Experience", facts.experience);
     if (facts.role) pushIfSafe("Role", facts.role);
     if (facts.skills) pushIfSafe("Skills", facts.skills);
     if (facts.projects) pushIfSafe("Projects", facts.projects);
@@ -811,7 +860,12 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
       const captureScreenshotDataUrl = async () => {
         if (msg.imageDataUrl) return msg.imageDataUrl;
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        return chrome.tabs.captureVisibleTab(tab?.windowId ?? null, { format: "png" });
+        if (tab?.url && /^(chrome|edge|brave|opera|about|devtools):/i.test(tab.url)) {
+          throw new Error("Browser internal page detected — open a web form tab first.");
+        }
+        return tab?.windowId != null
+          ? chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" })
+          : chrome.tabs.captureVisibleTab({ format: "png" });
       };
 
       Promise.all([
@@ -825,7 +879,10 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
         .then(async ([stored, imageDataUrl]) => {
           return captureAndExtractQuestions({
             imageDataUrl,
-            vaultEntries: stored[STORAGE_KEYS.VAULT_ENTRIES] || [],
+            vaultEntries: Array.isArray(msg.vaultEntries)
+              ? msg.vaultEntries
+              : stored[STORAGE_KEYS.VAULT_ENTRIES] || [],
+            profileVaultText: msg.profileVaultText || "",
             userInstruction: msg.userInstruction || "",
             tone: msg.tone || stored[STORAGE_KEYS.TONE] || "concise",
             answerPreferences: msg.answerPreferences || null,

@@ -617,6 +617,18 @@ button:focus-visible {
   background: #F6FBF9;
 }
 
+.not-in-resume-row,
+.inline-fill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.inline-fill-row .preview-input {
+  flex: 1;
+}
+
 .field-item.has-draft {
   border-color: var(--amber);
   background: #FFFDF7;
@@ -732,6 +744,31 @@ button:focus-visible {
   order: 2;
 }
 
+#scanCard.is-post-scan.has-screenshot-results #screenshotWrap {
+  order: 3;
+  max-height: 285px;
+}
+
+#scanCard.is-post-scan.is-iframe-fallback.has-screenshot-results #screenshotWrap {
+  max-height: 330px;
+}
+
+#scanCard.is-post-scan.has-screenshot-results #draftActionRow {
+  order: 4;
+}
+
+#scanCard.is-post-scan.has-screenshot-results #detailsHelperNote {
+  order: 5;
+}
+
+#scanCard.is-post-scan.has-screenshot-results #missingWrap {
+  order: 6;
+}
+
+#scanCard.is-post-scan.has-screenshot-results #scanStatus {
+  order: 7;
+}
+
 #scanCard.is-post-scan #draftActionRow {
   order: 3;
 }
@@ -749,7 +786,7 @@ button:focus-visible {
 }
 
 #scanCard.is-post-scan #approveRow {
-  order: 7;
+  order: 8;
 }
 
 #scanCard.is-post-scan #approveRow .btn-approve {
@@ -757,14 +794,14 @@ button:focus-visible {
 }
 
 #scanCard.is-post-scan #draftControlsBox {
-  order: 8;
+  order: 9;
 }
 
 #scanCard.is-post-scan #presetRow {
-  order: 9;
+  order: 10;
 }
 
 #scanCard.is-post-scan #blockedFallbackCard,
 #scanCard.is-post-scan #screenshotWrap {
-  order: 10;
+  order: 11;
 }

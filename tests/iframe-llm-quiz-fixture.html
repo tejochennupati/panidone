@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PaniDone Iframe LLM Quiz Fixture</title>
+    <style>
+      body { font-family: "Segoe UI", system-ui, sans-serif; background: #F6F3EC; color: #182026; margin: 24px auto; max-width: 700px; padding: 0 16px; }
+      h1 { font-family: Georgia, serif; margin-bottom: 6px; }
+      p.note { color: #52606D; font-size: 13px; margin-top: 0; }
+      iframe { width: 100%; min-height: 410px; border: 1px solid #DDD5C7; border-radius: 10px; background: #FCFBF8; }
+    </style>
+  </head>
+  <body>
+    <h1>Restricted Iframe Quiz Fixture</h1>
+    <p class="note">
+      Outer page contains no editable fields. Click <strong>Scan This Form</strong> to test automatic screenshot-to-Gemini copy-ready extraction for open-ended + A/B/C MCQ items.
+    </p>
+    <iframe
+      id="quizIframe"
+      title="Embedded LLM Quiz"
+      sandbox="allow-forms"
+      srcdoc='<!doctype html><html lang="en"><head><meta charset="UTF-8" /><style>body{font-family:"Segoe UI",system-ui,sans-serif;background:#FCFBF8;color:#182026;margin:0;padding:18px;}form{display:grid;gap:14px;}label.q{display:grid;gap:6px;font-size:13px;font-weight:600;}textarea{padding:9px 10px;border:1px solid #DDD5C7;border-radius:7px;font:inherit;font-weight:400;resize:vertical;}fieldset{border:1px solid #DDD5C7;border-radius:8px;padding:12px 14px;display:grid;gap:7px;}legend{font-size:13px;font-weight:600;padding:0 4px;}label.opt{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;}button{background:#D95D39;color:#FCFBF8;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;justify-self:start;}</style></head><body><form action="about:blank" method="dialog"><label class="q" for="llm_def">1. What is LLM?<textarea id="llm_def" name="llm_def" rows="4" placeholder="Write a concise answer here..."></textarea></label><fieldset><legend>2. Which mechanism lets LLMs weigh relationships across words in a prompt?</legend><label class="opt"><input type="radio" name="mcq_attention" value="A" /> A) Self-Attention</label><label class="opt"><input type="radio" name="mcq_attention" value="B" /> B) Bubble Sort</label><label class="opt"><input type="radio" name="mcq_attention" value="C" /> C) DNS Lookup</label></fieldset><button type="submit">Manual Submit Only</button></form></body></html>'
+    ></iframe>
+  </body>
+</html>
+

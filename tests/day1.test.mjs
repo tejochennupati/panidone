@@ -24,10 +24,16 @@ import {
 import {
   CALM_SENSITIVE_NOTICE,
   PASSWORD_WARNING_NOTICE,
+  NOT_IN_RESUME_MARKER,
+  buildResumeMemory,
+  detectTextLanguage,
   getSensitiveWarning,
   isSensitiveText,
   normalizeProfileLabel,
   partitionSafeProfileSaves,
+  repairRoleGroundingDraft,
+  resolveCanonicalFieldKey,
+  validateGroundedFieldValue,
   vaultEntriesToText,
   buildLocalPreviewPlan
 } from "../panidone-extension/matcher.js";
@@ -56,7 +62,11 @@ import {
   clearScanSessionOnly,
   closePasteTextBox,
   renderMissingKeyBanner,
-  syncPostScanView
+  syncPostScanView,
+  mergeScreenshotQuestions,
+  shouldAutoCaptureFallback,
+  buildScreenshotCopyAllText,
+  saveInlineDetailToMemory
 } from "../panidone-extension/popup.js";
 
 const require = createRequire(import.meta.url);
@@ -581,6 +591,342 @@ test("background.js routes Verified Vault fast-path, Gemini BYOK drafting, singl
   assert.equal(fillPayload.answer_preferences.codeLanguage, "Python");
   assert.equal(fillPayload.answer_preferences.tone, "professional");
 
+  // 3b. Restricted iframe LLM quiz fixture + open-ended & MCQ screenshot extraction with preset chips
+  const iframeFixturePath = path.join(repoRoot, "tests", "iframe-llm-quiz-fixture.html");
+  assert.equal(fs.existsSync(iframeFixturePath), true);
+  const iframeFixtureHtml = fs.readFileSync(iframeFixturePath, "utf8");
+  assert.match(iframeFixtureHtml, /<iframe[^>]*srcdoc=/i);
+  assert.match(iframeFixtureHtml, /What is LLM\?/);
+  assert.match(iframeFixtureHtml, /type="radio"[^>]*value="A"/i);
+  assert.match(iframeFixtureHtml, /type="radio"[^>]*value="B"/i);
+  assert.match(iframeFixtureHtml, /type="radio"[^>]*value="C"/i);
+
+  const chipPrefs = parseAnswerPreferences({
+    tone: "student",
+    customInstructions: "In 2-3 lines; Step by step explain; Plain English"
+  });
+  assert.equal(chipPrefs.lengthConstraint, "2-3 lines");
+  assert.equal(chipPrefs.explanationStyle, "step by step");
+  assert.equal(chipPrefs.languagePreference, "English");
+
+  let capturedQuizShotBody = null;
+  const quizShotResult = await captureAndExtractQuestions(
+    {
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      userInstruction: chipPrefs.customInstructions,
+      tone: chipPrefs.tone,
+      answerPreferences: chipPrefs,
+      apiKey: "AIzaDummyQuizKey1234567890"
+    },
+    async (_url, init) => {
+      capturedQuizShotBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        questions: [
+                          {
+                            label: "What is LLM?",
+                            draft: "1. A Large Language Model predicts next tokens.\n2. It learns patterns from massive text to answer and summarize.",
+                            confidence: 0.92
+                          },
+                          {
+                            label: "Which mechanism lets LLMs weigh relationships across words in a prompt?",
+                            draft: "A) Self-Attention",
+                            confidence: 0.96
+                          }
+                        ],
+                        summary: "Extracted 1 open-ended answer and 1 MCQ option."
+                      })
+                    }
+                  ]
+                }
+              }
+            ]
+          });
+        }
+      };
+    }
+  );
+  assert.equal(quizShotResult.ok, true);
+  assert.equal(quizShotResult.questions.length, 2);
+  assert.equal(quizShotResult.questions[0].label, "What is LLM?");
+  assert.equal(quizShotResult.questions[1].draft, "A) Self-Attention");
+  const quizShotMeta = JSON.parse(capturedQuizShotBody.contents[0].parts[1].text);
+  assert.equal(quizShotMeta.answer_preferences.explanationStyle, "step by step");
+  assert.equal(quizShotMeta.answer_preferences.languagePreference, "English");
+  assert.equal(quizShotMeta.answer_preferences.lengthConstraint, "2-3 lines");
+
+  // 3c. Resume memory separates Verified Background from Target Role & repairs ungrounded frontend drift
+  const aiVaultEntries = [
+    { label: "Headline", value: "AI & Automation Builder", enabled: true },
+    { label: "Target Role", value: "AI Engineer / Automation Specialist", enabled: true },
+    { label: "Future Goals", value: "Design multi-agent workflows with LangGraph and MCP", enabled: true },
+    { label: "Projects", value: "PaniDone, FlowClarify, VibeVisualizer", enabled: true },
+    { label: "Skills", value: "Python, LangGraph, MCP, Data Science, Gemini API", enabled: true },
+    { label: "Certifications", value: "AWS Certified AI Practitioner", enabled: true },
+    { label: "Education", value: "B.Tech CSE (AI & DS)", enabled: true }
+  ];
+  const aiMemory = buildResumeMemory(aiVaultEntries);
+  assert.equal(aiMemory.mentionsFrontend, false);
+  assert.equal(aiMemory.verifiedBackground.projects, "PaniDone, FlowClarify, VibeVisualizer");
+  assert.equal(aiMemory.verifiedBackground.certifications, "AWS Certified AI Practitioner");
+  assert.equal(aiMemory.targetRoleAndGoals.targetRole, "AI Engineer / Automation Specialist");
+  assert.match(aiMemory.targetRoleAndGoals.futureGoals, /LangGraph and MCP/);
+
+  let roleShotBody = null;
+  const groundedRoleShot = await captureAndExtractQuestions(
+    {
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      vaultEntries: aiVaultEntries,
+      apiKey: "AIzaDummyRoleKey1234567890"
+    },
+    async (_url, init) => {
+      roleShotBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        questions: [
+                          {
+                            label: "Why do you want this role?",
+                            draft: "I am passionate about frontend engineering and CSS UI design.",
+                            confidence: 0.85
+                          }
+                        ],
+                        summary: "Extracted 1 role answer."
+                      })
+                    }
+                  ]
+                }
+              }
+            ]
+          });
+        }
+      };
+    }
+  );
+  assert.equal(groundedRoleShot.ok, true);
+  assert.equal(groundedRoleShot.questions.length, 1);
+  assert.doesNotMatch(groundedRoleShot.questions[0].draft, /\bfront[-\s]?end\b/i);
+  assert.match(groundedRoleShot.questions[0].draft, /AI Engineer \/ Automation Specialist/);
+  assert.match(groundedRoleShot.questions[0].draft, /PaniDone, FlowClarify, VibeVisualizer/);
+
+  const roleShotMeta = JSON.parse(roleShotBody.contents[0].parts[1].text);
+  assert.equal(roleShotMeta.resume_memory.verified_background.projects, "PaniDone, FlowClarify, VibeVisualizer");
+  assert.equal(roleShotMeta.resume_memory.target_role_and_goals.targetRole, "AI Engineer / Automation Specialist");
+  assert.match(SCREENSHOT_EXTRACT_PROMPT, /NEVER default to generic "frontend engineering"/i);
+
+  // Genuine frontend resumes are preserved untouched
+  const frontendMemory = buildResumeMemory("Role: Frontend Engineer\nSkills: React, CSS");
+  assert.equal(frontendMemory.mentionsFrontend, true);
+  assert.equal(
+    repairRoleGroundingDraft({
+      label: "Why do you want this role?",
+      draft: "I enjoy frontend engineering with React.",
+      resumeMemory: frontendMemory
+    }).repaired,
+    false
+  );
+
+  // 3d. Zero-hallucination guard rejects city-to-university & ungrounded Work Authorization/Employer claims
+  const parisVault = [{ label: "Name", value: "Teja", enabled: true }, { label: "City", value: "Paris", enabled: true }];
+  const extrapolatedDomPlan = await planFillWithGemini(
+    {
+      fields: [
+        { id: "pd_0", tag: "input", type: "text", label: "University Name" },
+        { id: "pd_1", tag: "textarea", type: "textarea", label: "What projects have you done?" },
+        {
+          id: "pd_2",
+          tag: "select",
+          type: "select-one",
+          label: "Work Authorization",
+          options: [
+            { value: "Eligible to work without sponsorship", text: "Eligible to work without sponsorship" },
+            { value: "Requires sponsorship", text: "Requires sponsorship" }
+          ]
+        }
+      ],
+      vaultEntries: [...parisVault, { label: "Projects", value: "PaniDone, FlowClarify, VibeVisualizer", enabled: true }],
+      apiKey: "AIzaDummyExtrapolateKey123456"
+    },
+    async () => ({
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      filled: [
+                        { id: "pd_0", value: "Paris University", confidence: 0.85, needs_review: true },
+                        { id: "pd_1", value: "PaniDone, FlowClarify, VibeVisualizer", confidence: 0.92, needs_review: true },
+                        { id: "pd_2", value: "Eligible to work without sponsorship", confidence: 0.9, needs_review: true }
+                      ],
+                      missing: [],
+                      summary: "Drafted fields."
+                    })
+                  }
+                ]
+              }
+            }
+          ]
+        });
+      }
+    })
+  );
+  assert.equal(extrapolatedDomPlan.plan.filled.some((f) => f.id === "pd_0"), false);
+  assert.equal(extrapolatedDomPlan.plan.filled.some((f) => f.id === "pd_2"), false);
+  assert.equal(extrapolatedDomPlan.plan.missing[0].id, "pd_0");
+  assert.equal(extrapolatedDomPlan.plan.missing[0].reason, NOT_IN_RESUME_MARKER);
+  assert.equal(extrapolatedDomPlan.plan.missing.find((m) => m.id === "pd_2")?.reason, NOT_IN_RESUME_MARKER);
+  assert.equal(
+    extrapolatedDomPlan.plan.filled.find((f) => f.id === "pd_1")?.value,
+    "PaniDone, FlowClarify, VibeVisualizer"
+  );
+
+  const extrapolatedShot = await captureAndExtractQuestions(
+    {
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      vaultEntries: [
+        ...parisVault,
+        { label: "Projects", value: "PaniDone, FlowClarify, VibeVisualizer", enabled: true },
+        { label: "Bio", value: "I build multi-agent automation tools.", enabled: true }
+      ],
+      apiKey: "AIzaDummyExtrapolateShotKey12"
+    },
+    async () => ({
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      questions: [
+                        { label: "University Name", draft: "Paris University", confidence: 0.82 },
+                        { label: "Years of Experience", draft: "5 years", confidence: 0.8 },
+                        { label: "Work Authorization", draft: "Eligible to work without sponsorship", confidence: 0.84 },
+                        { label: "Employer", draft: "Google", confidence: 0.8 },
+                        { label: "What projects have you done?", draft: "PaniDone, FlowClarify, VibeVisualizer", confidence: 0.95 },
+                        { label: "What is API?", draft: "An API is a contract that lets two applications communicate.", confidence: 0.92 },
+                        { label: "What is MCP?", draft: "Model Context Protocol connects AI models to tools and data sources.", confidence: 0.92 }
+                      ],
+                      summary: "Extracted answers."
+                    })
+                  }
+                ]
+              }
+            }
+          ]
+        });
+      }
+    })
+  );
+  assert.equal(extrapolatedShot.ok, true);
+  assert.equal(extrapolatedShot.questions[0].draft, NOT_IN_RESUME_MARKER);
+  assert.equal(extrapolatedShot.questions[1].draft, NOT_IN_RESUME_MARKER);
+  assert.equal(extrapolatedShot.questions[2].draft, NOT_IN_RESUME_MARKER);
+  assert.equal(extrapolatedShot.questions[3].draft, NOT_IN_RESUME_MARKER);
+  assert.equal(extrapolatedShot.questions[4].draft, "PaniDone, FlowClarify, VibeVisualizer");
+  assert.match(extrapolatedShot.questions[5].draft, /API/i);
+  assert.match(extrapolatedShot.questions[6].draft, /Model Context Protocol/i);
+  assert.equal(
+    buildScreenshotCopyAllText(extrapolatedShot.questions),
+    [
+      "What projects have you done?: PaniDone, FlowClarify, VibeVisualizer",
+      "What is API?: An API is a contract that lets two applications communicate.",
+      "What is MCP?: Model Context Protocol connects AI models to tools and data sources."
+    ].join("\n\n")
+  );
+  assert.equal(
+    validateGroundedFieldValue({
+      label: "College",
+      value: "Paris Institute of Technology",
+      resumeMemory: buildResumeMemory(parisVault)
+    }).grounded,
+    false
+  );
+  assert.equal(
+    validateGroundedFieldValue({
+      label: "Visa / Work Eligibility",
+      value: "Eligible to work without sponsorship",
+      resumeMemory: buildResumeMemory(parisVault)
+    }).grounded,
+    false
+  );
+
+  // 3e. Inline Fill -> Save persists user-entered non-sensitive details (e.g., "3" for Years of Experience,
+  // explicit Work Authorization), reuses them on future scans, never auto-saves model guesses, and blocks sensitive inputs.
+  const initialVault = [...parisVault];
+  const savedInline = saveInlineDetailToMemory({
+    label: "Years of Experience *",
+    value: "3",
+    currentEntries: initialVault
+  });
+  assert.equal(savedInline.ok, true);
+  assert.equal(savedInline.entry.label, "Years of Experience");
+  assert.equal(savedInline.entry.value, "3");
+  assert.equal(initialVault.length, 2, "Must not mutate unconfirmed list blindly without updating state");
+
+  const savedAuthInline = saveInlineDetailToMemory({
+    label: "Work Authorization *",
+    value: "Authorized in India",
+    currentEntries: savedInline.entries
+  });
+  assert.equal(savedAuthInline.ok, true);
+
+  const reusedExpPlan = buildLocalPreviewPlan({
+    fields: [
+      { id: "pd_exp", tag: "input", type: "text", label: "Years of Experience" },
+      { id: "pd_auth", tag: "input", type: "text", label: "Work Authorization" }
+    ],
+    profileVault: vaultEntriesToText(savedAuthInline.entries)
+  });
+  assert.equal(reusedExpPlan.filled.length, 2);
+  assert.equal(reusedExpPlan.filled[0].value, "3");
+  assert.equal(reusedExpPlan.filled[0].trust, "verified");
+  assert.equal(reusedExpPlan.filled[1].value, "Authorized in India");
+  assert.equal(reusedExpPlan.filled[1].trust, "verified");
+
+  const blockedSensitiveInline = saveInlineDetailToMemory({
+    label: "Aadhaar Number",
+    value: "1234-5678-9012",
+    currentEntries: savedInline.entries
+  });
+  assert.equal(blockedSensitiveInline.ok, false);
+  assert.equal(blockedSensitiveInline.blocked, true);
+  assert.equal(blockedSensitiveInline.warning, CALM_SENSITIVE_NOTICE);
+
+  const blockedPwdInline = saveInlineDetailToMemory({
+    label: "Password",
+    value: "mySecret123",
+    currentEntries: savedInline.entries
+  });
+  assert.equal(blockedPwdInline.ok, false);
+  assert.equal(blockedPwdInline.blocked, true);
+  assert.equal(blockedPwdInline.warning, PASSWORD_WARNING_NOTICE);
+
   const shotErrorRedacted = await captureAndExtractQuestions(
     {
       imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
@@ -611,6 +957,8 @@ test("background.js routes Verified Vault fast-path, Gemini BYOK drafting, singl
   assert.match(bgSource, /export const GEMINI_MODEL = GEMINI_DEFAULT_MODEL/);
   assert.match(bgSource, /proxyUrl:\s*DEFAULT_PROXY_URL/);
   assert.match(bgSource, /model:\s*GEMINI_MODEL/);
+  assert.doesNotMatch(bgSource, /captureVisibleTab\(tab\?\.windowId \?\? null/);
+  assert.match(bgSource, /captureVisibleTab\(\{\s*format:\s*"png"\s*\}\)/);
 });
 
 test("content.js scans telemetry, skips sensitive inputs, triggers React _valueTracker, highlights Amber->Sage, and reverts atomically", () => {
@@ -777,9 +1125,11 @@ test("popup.js session state persistence and popup.html/css editorial review con
   assert.match(html, /id="scanIntroHead"/);
   assert.match(html, /id="flowSteps"/);
   assert.match(css, /#scanCard\.is-post-scan #draftActionRow[\s\S]*order:\s*3/);
+  assert.match(css, /#scanCard\.is-post-scan\.has-screenshot-results #screenshotWrap[\s\S]*order:\s*3/);
+  assert.match(css, /#scanCard\.is-post-scan\.is-iframe-fallback\.has-screenshot-results #screenshotWrap[\s\S]*max-height:\s*330px/);
   assert.match(css, /#scanCard\.is-post-scan #detailsHelperNote[\s\S]*order:\s*4/);
   assert.match(css, /#scanCard\.is-post-scan #missingWrap[\s\S]*order:\s*5/);
-  assert.match(css, /#scanCard\.is-post-scan #approveRow[\s\S]*order:\s*7/);
+  assert.match(css, /#scanCard\.is-post-scan #approveRow[\s\S]*order:\s*8/);
 
   // Post-scan collapse hides Ready to Fill header, flow steps, and prior screenshot block
   const mkClassList = (initial = []) => {
@@ -800,19 +1150,30 @@ test("popup.js session state persistence and popup.html/css editorial review con
   const introMock = { classList: mkClassList() };
   const stepsMock = { classList: mkClassList() };
   const shotMock = { classList: mkClassList() };
+  const draftRowMock = { classList: mkClassList() };
+  const helperMock = { classList: mkClassList() };
+  const missingMock = { classList: mkClassList() };
+  const approveRowMock = { classList: mkClassList() };
   assert.equal(
     syncPostScanView({
       scanCardEl: scanCardMock,
       introHeadEl: introMock,
       flowStepsEl: stepsMock,
       screenshotWrapEl: shotMock,
+      draftActionRowEl: draftRowMock,
+      detailsHelperNoteEl: helperMock,
+      missingWrapEl: missingMock,
+      approveRowEl: approveRowMock,
       fieldsCount: 3
     }),
     true
   );
   assert.equal(scanCardMock.classList.contains("is-post-scan"), true);
+  assert.equal(scanCardMock.classList.contains("is-iframe-fallback"), false);
   assert.equal(introMock.classList.contains("hidden"), true);
   assert.equal(stepsMock.classList.contains("hidden"), true);
+  assert.equal(draftRowMock.classList.contains("hidden"), false);
+  assert.equal(approveRowMock.classList.contains("hidden"), false);
   assert.equal(shotMock.classList.contains("hidden"), true);
 
   assert.equal(
@@ -821,19 +1182,86 @@ test("popup.js session state persistence and popup.html/css editorial review con
       introHeadEl: introMock,
       flowStepsEl: stepsMock,
       screenshotWrapEl: shotMock,
+      draftActionRowEl: draftRowMock,
+      detailsHelperNoteEl: helperMock,
+      missingWrapEl: missingMock,
+      approveRowEl: approveRowMock,
       fieldsCount: 0
     }),
     false
   );
   assert.equal(scanCardMock.classList.contains("is-post-scan"), false);
+  assert.equal(scanCardMock.classList.contains("is-iframe-fallback"), false);
   assert.equal(introMock.classList.contains("hidden"), false);
   assert.equal(stepsMock.classList.contains("hidden"), false);
+  assert.equal(draftRowMock.classList.contains("hidden"), false);
+  assert.equal(approveRowMock.classList.contains("hidden"), false);
+
+  // Iframe/fallback mode reclaims space by hiding Details to fill & Approve & Fill while keeping Copy-Ready Answers on top
+  const shotKeepMock = { classList: mkClassList() };
+  assert.equal(
+    syncPostScanView({
+      scanCardEl: scanCardMock,
+      introHeadEl: introMock,
+      flowStepsEl: stepsMock,
+      screenshotWrapEl: shotKeepMock,
+      draftActionRowEl: draftRowMock,
+      detailsHelperNoteEl: helperMock,
+      missingWrapEl: missingMock,
+      approveRowEl: approveRowMock,
+      fieldsCount: 0,
+      hasScreenshotResults: true
+    }),
+    true
+  );
+  assert.equal(scanCardMock.classList.contains("is-post-scan"), true);
+  assert.equal(scanCardMock.classList.contains("has-screenshot-results"), true);
+  assert.equal(scanCardMock.classList.contains("is-iframe-fallback"), true);
+  assert.equal(introMock.classList.contains("hidden"), true);
+  assert.equal(stepsMock.classList.contains("hidden"), true);
+  assert.equal(draftRowMock.classList.contains("hidden"), true);
+  assert.equal(helperMock.classList.contains("hidden"), true);
+  assert.equal(missingMock.classList.contains("hidden"), true);
+  assert.equal(approveRowMock.classList.contains("hidden"), true);
+  assert.equal(shotKeepMock.classList.contains("hidden"), false);
+
+  const mergedBatch = mergeScreenshotQuestions(
+    [
+      { label: "Full Name *", draft: "Teja" },
+      { label: "College", draft: "IIIT" }
+    ],
+    [
+      { label: "Full Name", draft: "Tejo Vardhan" },
+      { label: "Why this role?", draft: "Ship fast AI tools." }
+    ]
+  );
+  assert.equal(mergedBatch.updatedCount, 1);
+  assert.equal(mergedBatch.addedCount, 1);
+  assert.deepEqual(
+    mergedBatch.questions.map((q) => ({ label: q.label, draft: q.draft })),
+    [
+      { label: "Full Name", draft: "Tejo Vardhan" },
+      { label: "Why this role?", draft: "Ship fast AI tools." },
+      { label: "College", draft: "IIIT" }
+    ]
+  );
+  assert.equal(shouldAutoCaptureFallback({ scannedCount: 0, iframeCount: 1, scanFailed: false }), true);
+  assert.equal(shouldAutoCaptureFallback({ scannedCount: 0, iframeCount: 0, scanFailed: true }), true);
+  assert.equal(shouldAutoCaptureFallback({ scannedCount: 3, iframeCount: 0, scanFailed: false }), false);
+  assert.equal(shouldAutoCaptureFallback({ scannedCount: 0, iframeCount: 0, scanFailed: true, isInternalPage: true }), false);
+  assert.equal(
+    buildScreenshotCopyAllText([
+      { label: "Full Name", draft: "Teja" },
+      { label: "Why this role?", draft: "Build clean tools." }
+    ]),
+    "Full Name: Teja\n\nWhy this role?: Build clean tools."
+  );
+  assert.match(html, /id="copyAllScreenshotBtn"[\s\S]*Copy All/);
   assert.match(html, /No profile yet/);
   assert.equal(formatProfileBadge(0), "No profile yet");
   assert.equal(formatProfileBadge(5), "Profile ready · 5");
   assert.match(html, /Scan This Form/);
-  assert.match(html, /Capture This View/);
-  assert.match(html, /This form can't be filled directly\. Capture this view to get copy-ready answers\?/);
+  assert.doesNotMatch(html, /Capture This View|captureFallbackBtn|blockedFallbackCard/);
   assert.match(html, /How should PaniDone answer\? \(optional\)/);
   assert.doesNotMatch(html, /class="field-help"/);
   assert.match(html, /Language, length, or code — e\.g\. 2-3 lines, Telugu, Python code, formal job form/);
@@ -1094,8 +1522,8 @@ test("prompts.js, matcher.js, and background.js support safe document import and
   );
   assert.equal(geminiDocRes.ok, true);
   assert.deepEqual(geminiDocRes.entries, [
-    { label: "Name", value: "Teja" },
-    { label: "Age", value: "20" }
+    { label: "Name", value: "Teja", sourceLang: "en", detectedLang: "en" },
+    { label: "Age", value: "20", sourceLang: "en", detectedLang: "en" }
   ]);
 
   const docFailRedacted = await extractProfileFromDocument(
@@ -1125,4 +1553,141 @@ test("prompts.js, matcher.js, and background.js support safe document import and
   assert.equal(customPlan.filled.length, 1);
   assert.equal(customPlan.filled[0].value, "20");
   assert.equal(customPlan.filled[0].trust, "verified");
+});
+
+test("language-preserving memory keeps user script at rest and matches multilingual aliases cleanly", async () => {
+  assert.equal(detectTextLanguage("తేజవర్ధన్"), "te");
+  assert.equal(detectTextLanguage("Naa peru Teja Hyderabad lo untanu"), "tenglish");
+  assert.equal(detectTextLanguage("मेरा नाम तेजा है"), "hi");
+  assert.equal(detectTextLanguage("Mera naam Teja hai"), "hinglish");
+  assert.equal(detectTextLanguage("Teja Vardhan"), "en");
+
+  // 1. Resume ingestion preserves exact Telugu/Tenglish/Hindi text with sourceLang/detectedLang tags
+  const multiImport = parseDocumentImportResponse(
+    JSON.stringify({
+      entries: [
+        { label: "పేరు", value: "తేజవర్ధన్" },
+        { label: "City", value: "హైదరాబాద్" },
+        { label: "Headline", value: "Naa peru Teja AI builder" },
+        { label: "शहर", value: "पुणे" }
+      ],
+      summary: "Extracted multilingual profile."
+    })
+  );
+  assert.equal(multiImport.entries[0].value, "తేజవర్ధన్");
+  assert.equal(multiImport.entries[0].sourceLang, "te");
+  assert.equal(multiImport.entries[0].detectedLang, "te");
+  assert.equal(multiImport.entries[1].sourceLang, "te");
+  assert.equal(multiImport.entries[2].sourceLang, "tenglish");
+  assert.equal(multiImport.entries[3].sourceLang, "hi");
+
+  // 2. Partitioning & inline Fill -> Save preserve original language tags without rewriting values
+  const partitioned = partitionSafeProfileSaves([
+    { label: "పేరు *", value: "తేజవర్ధన్" },
+    { label: "Notes *", value: "Naa peru Teja Hyderabad lo untanu" },
+    { label: "Password", value: "secret123" }
+  ]);
+  assert.equal(partitioned.blockedCount, 1);
+  assert.equal(partitioned.safeEntries.length, 2);
+  assert.equal(partitioned.safeEntries[0].value, "తేజవర్ధన్");
+  assert.equal(partitioned.safeEntries[0].sourceLang, "te");
+  assert.equal(partitioned.safeEntries[1].detectedLang, "tenglish");
+
+  const inlineTeSave = saveInlineDetailToMemory({
+    label: "నగరం / City *",
+    value: "హైదరాబాద్",
+    currentEntries: []
+  });
+  assert.equal(inlineTeSave.ok, true);
+  assert.equal(inlineTeSave.entry.value, "హైదరాబాద్");
+  assert.equal(inlineTeSave.entry.sourceLang, "te");
+  assert.equal(inlineTeSave.entry.detectedLang, "te");
+
+  // 3. Multilingual alias lookup works across scripts without mutating saved Vault facts
+  assert.equal(resolveCanonicalFieldKey("పేరు"), "name");
+  assert.equal(resolveCanonicalFieldKey("శహర్ / City"), "location");
+  assert.equal(resolveCanonicalFieldKey("शहर"), "location");
+  assert.equal(resolveCanonicalFieldKey("నైపుణ్యాలు"), "skills");
+  assert.equal(resolveCanonicalFieldKey("కంపెనీ పేరు"), "company");
+
+  const savedMultiVault = [
+    { label: "పేరు", value: "తేజవర్ధన్", enabled: true, sourceLang: "te", detectedLang: "te" },
+    { label: "City", value: "హైదరాబాద్", enabled: true, sourceLang: "te", detectedLang: "te" },
+    { label: "Projects", value: "PaniDone, FlowClarify", enabled: true, sourceLang: "en", detectedLang: "en" }
+  ];
+  const memory = buildResumeMemory(savedMultiVault);
+  assert.equal(memory.verifiedBackground.name, "తేజవర్ధన్");
+  assert.equal(memory.verifiedBackground.location, "హైదరాబాద్");
+  assert.equal(memory.fieldLanguages.name, "te");
+  assert.equal(memory.fieldLanguages.location, "te");
+
+  // Saved Telugu name & city match English form fields without unwanted translation drift
+  const crossScriptPlan = buildLocalPreviewPlan({
+    fields: [
+      { id: "pd_name", tag: "input", type: "text", label: "Full Name" },
+      { id: "pd_city", tag: "input", type: "text", label: "City / నగరం" },
+      { id: "pd_company_name", tag: "input", type: "text", label: "Company Name" }
+    ],
+    vaultEntries: savedMultiVault,
+    profileVault: vaultEntriesToText(savedMultiVault)
+  });
+  assert.equal(crossScriptPlan.filled.length, 2);
+  assert.equal(crossScriptPlan.filled[0].value, "తేజవర్ధన్");
+  assert.equal(crossScriptPlan.filled[0].sourceLang, "te");
+  assert.equal(crossScriptPlan.filled[1].value, "హైదరాబాద్");
+  assert.equal(crossScriptPlan.filled[1].detectedLang, "te");
+  assert.equal(crossScriptPlan.missing[0].id, "pd_company_name");
+
+  // 4. General concept Qs can respond in requested Telugu while personal fields keep exact saved text & grounding
+  let langFillPayload = null;
+  const multiGeminiPlan = await planFillWithGemini(
+    {
+      fields: [
+        { id: "pd_name", tag: "input", type: "text", label: "Full Name" },
+        { id: "pd_city", tag: "input", type: "text", label: "నగరం / City" },
+        { id: "pd_auth", tag: "input", type: "text", label: "Work Authorization" },
+        { id: "pd_llm", tag: "textarea", type: "textarea", label: "What is LLM? (Give in Telugu)" }
+      ],
+      vaultEntries: savedMultiVault,
+      gapInstruction: "Give in Telugu",
+      apiKey: "AIzaDummyLangKey1234567890"
+    },
+    async (_url, init) => {
+      langFillPayload = JSON.parse(JSON.parse(init.body).contents[0].parts[0].text);
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        filled: [
+                          { id: "pd_auth", value: "Eligible to work without sponsorship", confidence: 0.9, needs_review: true },
+                          { id: "pd_llm", value: "LLM అంటే పెద్ద టెక్స్ట్ డేటాపై శిక్షణ పొందిన AI మోడల్.", confidence: 0.92, needs_review: true }
+                        ],
+                        missing: [],
+                        summary: "Answered general question in Telugu while preserving personal Vault facts."
+                      })
+                    }
+                  ]
+                }
+              }
+            ]
+          });
+        }
+      };
+    }
+  );
+  assert.equal(langFillPayload.resume_memory.field_languages.name, "te");
+  assert.equal(langFillPayload.resume_memory.dominant_source_lang, "te");
+  assert.equal(multiGeminiPlan.plan.filled.find((f) => f.id === "pd_name")?.value, "తేజవర్ధన్");
+  assert.equal(multiGeminiPlan.plan.filled.find((f) => f.id === "pd_city")?.value, "హైదరాబాద్");
+  assert.equal(multiGeminiPlan.plan.filled.some((f) => f.id === "pd_auth"), false);
+  assert.equal(multiGeminiPlan.plan.missing.find((m) => m.id === "pd_auth")?.reason, NOT_IN_RESUME_MARKER);
+  assert.match(multiGeminiPlan.plan.filled.find((f) => f.id === "pd_llm")?.value || "", /[\u0C00-\u0C7F]/);
+  assert.equal(multiGeminiPlan.plan.filled.find((f) => f.id === "pd_llm")?.detectedLang, "te");
 });

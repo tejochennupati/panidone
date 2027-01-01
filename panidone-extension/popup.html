@@ -175,20 +175,6 @@
             For your security, I skipped bank details, passwords, and IDs—please enter those yourself.
           </div>
 
-          <div id="blockedFallbackCard" class="fallback-card hidden" role="region" aria-label="Copy-ready capture fallback">
-            <p class="fallback-text">
-              This form can't be filled directly. Capture this view to get copy-ready answers?
-            </p>
-            <div class="actions-row">
-              <button id="captureFallbackBtn" type="button" class="btn btn-primary btn-sm">
-                Capture This View
-              </button>
-              <button id="dismissFallbackBtn" type="button" class="btn btn-ghost btn-sm">
-                Dismiss
-              </button>
-            </div>
-          </div>
-
           <div id="draftControlsBox" class="draft-controls">
             <label class="field-wrap flex-1">
               <span>How should PaniDone answer? (optional)</span>
@@ -252,7 +238,10 @@
           <div id="screenshotWrap" class="screenshot-box hidden" aria-live="polite">
             <div class="card-head">
               <span class="missing-title">Copy-Ready Answers</span>
-              <button id="clearScreenshotBtn" type="button" class="btn-link">Dismiss</button>
+              <div class="head-actions">
+                <button id="copyAllScreenshotBtn" type="button" class="btn btn-secondary btn-xs">Copy All</button>
+                <button id="clearScreenshotBtn" type="button" class="btn-link">Dismiss</button>
+              </div>
             </div>
             <p id="screenshotSummary" class="muted"></p>
             <ul id="screenshotList" class="field-list"></ul>
